@@ -1076,7 +1076,18 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         favorite_scope = action_scope
         # Bilibili creators frequently use emoji shorthand for the four
         # engagement actions: 🐷 follow, ❤️ like, ⭐️ favorite/collect, 💬 comment.
-        action_scope = action_scope.replace('🐷', '关注').replace('❤️', '点赞').replace('⭐️', '收藏').replace('⭐', '收藏').replace('💬', '评论')
+        action_scope = (
+            action_scope.replace('🐷', '关注')
+            .replace('❤️', '点赞')
+            .replace('⭐️', '收藏')
+            .replace('⭐', '收藏')
+            .replace('💬', '评论')
+            # Homophone/decorative shorthand used by real giveaways:
+            # 🧱=转, 🍎=评, 👍=赞.
+            .replace('🧱', '转')
+            .replace('🍎', '评')
+            .replace('👍', '赞')
+        )
         # "扣 1 / 扣 2" is a common instruction to leave that number in the
         # comments. Normalize it to an explicit comment action.
         action_scope = re.sub(

@@ -1278,6 +1278,19 @@ class ShareOneDynamicTests(unittest.TestCase):
             sorted(['follow', 'like', 'comment', 'forward']),
         )
 
+    def test_brick_apple_thumb_emoji_maps_to_forward_comment_like(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '关注我！🧱🍎👍揪2个宝随机同款'},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            result['required_actions'],
+            ['follow', 'comment', 'like', 'forward'],
+        )
+
     def test_emoji_and_symbol_compressed_giveaway_actions_are_confirmed(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (

@@ -8,7 +8,7 @@ from datetime import datetime
 from datetime import timezone
 from datetime import timedelta
 from datetime import time as datetime_time
-from urllib.parse import quote, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
@@ -319,7 +319,12 @@ class DynamicShareBase(object):
                 self.click_reserve(bro, chains)
                 random_sleep()
             if 'comment' in self.required_actions:
-                if self.has_current_user_comment(bro):
+                existing_comment = self.has_current_user_comment(bro)
+                if existing_comment is None:
+                    # Treat an unreadable comment list as unknown, never as
+                    # proof that the account has not commented.
+                    raise Exception("评论状态无法确认，稍后重试")
+                if existing_comment:
                     mylogger.info("当前账号已评论，跳过评论")
                 else:
                     self.commit_comment(bro, chains, comment_content)
@@ -2628,22 +2633,184 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
             self.current_user_name = None
         return self.current_user_name
 
+    COMMENT_API_MARKER = '/x/v2/reply/wbi/main'
+    COMMENT_API_ENDPOINT = 'https://api.bilibili.com/x/v2/reply'
+    COMMENT_API_PAGE_SIZE = 20
+    COMMENT_API_MAX_PAGES = 5
+    COMMENT_API_TIMEOUT = 20
+
+    COMMENT_API_SCRIPT = r"""
+        const endpoint = arguments[0];
+        const done = arguments[1];
+        const timer = setTimeout(() => done({timeout: true}), 20000);
+        fetch(endpoint, {credentials: 'include'})
+          .then(response => response.json())
+          .then(payload => {
+            clearTimeout(timer);
+            done(payload);
+          })
+          .catch(error => {
+            clearTimeout(timer);
+            done({error: String(error)});
+          });
+    """
+
+    @staticmethod
+    def normalize_comment_text(value):
+        return re.sub(r'[\s\u200b]+', '', str(value or ''))
+
+    def get_comment_context(self, bro):
+        """Return the signed comment-list subject context from page traffic."""
+        try:
+            entries = bro.get_log('performance') or []
+        except Exception:
+            return None
+        if not isinstance(entries, (list, tuple)):
+            return None
+        for entry in reversed(entries):
+            try:
+                message = json.loads(entry.get('message') or '{}').get('message', {})
+                if message.get('method') != 'Network.requestWillBeSent':
+                    continue
+                request = message.get('params', {}).get('request', {})
+                url = str(request.get('url') or '')
+                if self.COMMENT_API_MARKER not in url:
+                    continue
+                query = parse_qs(urlparse(url).query)
+                oid = str((query.get('oid') or [''])[0]).strip()
+                comment_type = str((query.get('type') or [''])[0]).strip()
+                if oid and comment_type:
+                    return {'oid': oid, 'type': comment_type}
+            except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+                continue
+        return None
+
+    def wait_for_comment_context(self, bro, timeout=10):
+        deadline = time.monotonic() + max(0, float(timeout))
+        while time.monotonic() <= deadline:
+            context = self.get_comment_context(bro)
+            if context:
+                return context
+            time.sleep(0.5)
+        return None
+
+    def fetch_comment_page(self, bro, context, page=1):
+        if not isinstance(context, dict):
+            return None
+        oid = str(context.get('oid') or '').strip()
+        comment_type = str(context.get('type') or '').strip()
+        if not oid or not comment_type:
+            return None
+        endpoint = self.COMMENT_API_ENDPOINT + '?' + urlencode({
+            'oid': oid,
+            'type': comment_type,
+            'pn': max(1, int(page)),
+            'ps': self.COMMENT_API_PAGE_SIZE,
+            'sort': 2,
+        })
+        try:
+            bro.set_script_timeout(self.COMMENT_API_TIMEOUT)
+        except Exception:
+            pass
+        try:
+            result = bro.execute_async_script(self.COMMENT_API_SCRIPT, endpoint)
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        if result.get('timeout') or result.get('error') or result.get('code') != 0:
+            return None
+        data = result.get('data')
+        return data if isinstance(data, dict) else None
+
+    @classmethod
+    def extract_current_user_comments(cls, data, user_id):
+        user_id = str(user_id or '').strip()
+        if not user_id or not isinstance(data, dict):
+            return []
+        comments = []
+        seen = set()
+        sources = []
+        for key in ('replies', 'top_replies'):
+            value = data.get(key)
+            if isinstance(value, list):
+                sources.extend(value)
+        for reply in sources:
+            if not isinstance(reply, dict):
+                continue
+            member = reply.get('member') or {}
+            reply_mid = str(reply.get('mid') or member.get('mid') or '').strip()
+            if reply_mid != user_id:
+                continue
+            rpid = str(reply.get('rpid_str') or reply.get('rpid') or '').strip()
+            if not rpid or rpid in seen:
+                continue
+            seen.add(rpid)
+            comments.append({
+                'rpid': rpid,
+                'content': str((reply.get('content') or {}).get('message') or ''),
+            })
+        return comments
+
+    def get_current_user_comments(self, bro, context=None, pages=None):
+        """Return a definitive current-user comment snapshot, or None if unknown."""
+        user_id = str(self.user_id or '').strip()
+        if not user_id:
+            user_id = str(self.get_current_user_id(bro) or '').strip()
+        if not user_id:
+            return None
+        context = context or self.wait_for_comment_context(bro)
+        if not context:
+            return None
+        max_pages = max(1, int(pages or self.COMMENT_API_MAX_PAGES))
+        collected = []
+        seen = set()
+        for page in range(1, max_pages + 1):
+            data = self.fetch_comment_page(bro, context, page=page)
+            if data is None:
+                return None
+            for comment in self.extract_current_user_comments(data, user_id):
+                if comment['rpid'] not in seen:
+                    seen.add(comment['rpid'])
+                    collected.append(comment)
+            page_info = data.get('page') or {}
+            try:
+                total = int(page_info.get('count') or 0)
+                size = int(page_info.get('size') or self.COMMENT_API_PAGE_SIZE)
+            except (TypeError, ValueError):
+                break
+            if total <= 0 or page * max(1, size) >= total:
+                break
+            if not data.get('replies'):
+                break
+        return {'known': True, 'comments': collected}
+
     def has_current_user_comment(self, bro):
-        user_name = self.get_current_user_name(bro)
-        if not user_name:
+        """Return True/False only when the comment API gives a definitive state."""
+        comments = self.wait_css(bro, 'bili-comments', timeout=20)
+        bro.execute_script(
+            "arguments[0].scrollIntoView({block: 'center'});", comments
+        )
+        state = self.get_current_user_comments(bro)
+        if state is None:
+            return None
+        return bool(state.get('comments'))
+
+    def has_new_current_user_comment(
+        self, bro, context, existing_rpids, expected_content
+    ):
+        state = self.get_current_user_comments(bro, context=context, pages=1)
+        if state is None:
             return False
-        bro.execute_script("""
-const comments = document.querySelector('.comment-wrap, .bili-comment-container, bili-comments');
-if (comments) comments.scrollIntoView({block: 'center'});
-""")
-        body = bro.find_element(By.TAG_NAME, 'body').text or ''
-        editor_marker = body.rfind('请输入内容')
-        if editor_marker >= 0:
-            body = body[:editor_marker]
-        comment_marker = re.search(r'评论\s*[\d.万]+', body)
-        if comment_marker:
-            body = body[comment_marker.start():]
-        return any(line.strip() == user_name for line in body.splitlines())
+        expected = self.normalize_comment_text(expected_content)
+        existing_rpids = {str(rpid) for rpid in (existing_rpids or set())}
+        for comment in state.get('comments') or []:
+            rpid = str(comment.get('rpid') or '')
+            if not rpid or rpid in existing_rpids:
+                continue
+            if self.normalize_comment_text(comment.get('content')) == expected:
+                return True
+        return False
 
     @staticmethod
     def _forward_fingerprint_windows(original_text):
@@ -3001,19 +3168,48 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
         """
         try:
             comments = self.wait_css(bro, 'bili-comments', timeout=20)
-            bro.execute_script("arguments[0].scrollIntoView({block: 'center'});", comments)
+            bro.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});", comments
+            )
+            context = self.wait_for_comment_context(bro, timeout=10)
+            if not context:
+                raise RuntimeError('评论状态无法确认：评论接口未加载')
+            state = self.get_current_user_comments(bro, context=context)
+            if state is None:
+                raise RuntimeError('评论状态无法确认：评论列表读取失败')
+            existing_rpids = {
+                str(comment.get('rpid') or '')
+                for comment in state.get('comments') or []
+                if comment.get('rpid')
+            }
             try:
                 editor = WebDriverWait(bro, 10).until(self.find_comment_editor)
             except TimeoutException as exc:
                 raise RuntimeError('评论区已加载，但评论输入框不可用') from exc
             self.click_by_js(bro, editor)
             # Bilibili may restore a previous draft/reply quote into the
-            # contenteditable (for example ``//@user: ...``).  Always start
-            # from an empty editor so the comment is exactly the configured
-            # text and never inherits the dynamic body or an old quote.
-            self.clear_contenteditable(bro, editor)
-            editor.send_keys(str(comment_content))
-            random_sleep(start=1, end=2)
+            # contenteditable (for example ``//@user: ...``).  Clear and
+            # verify the editor before publishing so a stale quote can never
+            # be submitted with the configured comment.
+            expected_text = self.normalize_comment_text(comment_content)
+            entered_text = ''
+            for attempt in range(2):
+                self.clear_contenteditable(bro, editor)
+                editor.send_keys(str(comment_content))
+                time.sleep(0.4)
+                entered_text = self.get_contenteditable_text(editor)
+                if self.normalize_comment_text(entered_text) == expected_text:
+                    break
+                if attempt == 0:
+                    mylogger.warning(
+                        '评论输入框仍有额外内容，清空后重试一次：%r',
+                        str(entered_text)[:160],
+                    )
+            if self.normalize_comment_text(entered_text) != expected_text:
+                raise RuntimeError(
+                    '评论输入框内容异常，拒绝发布：%r'
+                    % str(entered_text)[:160]
+                )
             ok = bro.execute_script("""
 function visible(el) {
   const r = el.getBoundingClientRect();
@@ -3042,8 +3238,16 @@ return walk(document);
                 raise Exception("未找到评论发布按钮")
             try:
                 WebDriverWait(bro, 15).until(
-                    lambda driver: self.has_current_user_comment(driver)
+                    lambda driver: self.has_new_current_user_comment(
+                        driver, context, existing_rpids, comment_content
+                    )
                 )
+                # Do not accept a mocked/evolving wait as proof: verify the
+                # new rpid explicitly once more before declaring success.
+                if not self.has_new_current_user_comment(
+                    bro, context, existing_rpids, comment_content
+                ):
+                    raise TimeoutException('new comment rpid not visible')
             except TimeoutException as exc:
                 # A click on 发布 is not proof that the comment was accepted.
                 # Mark the participation incomplete so the outer layer can
@@ -3086,9 +3290,28 @@ return walk(document);
             share_btn = self.wait_clickable_css(bro, self.FORWARD_CSS)
             self.click_by_js(bro, share_btn)
             share_text = self.wait_css(bro, self.SHARE_EDITOR_CSS, timeout=10)
-            self.focus_contenteditable_start(bro, share_text)
-            share_text.send_keys(str(share_content))
-            random_sleep(start=1, end=2)
+            # A forward dialog can restore an old draft just like the comment
+            # editor. Clear it and verify the final text before publishing.
+            expected_text = self.normalize_comment_text(share_content)
+            entered_text = ''
+            for attempt in range(2):
+                self.clear_contenteditable(bro, share_text)
+                self.focus_contenteditable_start(bro, share_text)
+                share_text.send_keys(str(share_content))
+                random_sleep(start=1, end=2)
+                entered_text = self.get_contenteditable_text(share_text)
+                if self.normalize_comment_text(entered_text) == expected_text:
+                    break
+                if attempt == 0:
+                    mylogger.warning(
+                        '转发输入框仍有额外内容，清空后重试一次：%r',
+                        str(entered_text)[:160],
+                    )
+            if self.normalize_comment_text(entered_text) != expected_text:
+                raise RuntimeError(
+                    '转发输入框内容异常，拒绝发布：%r'
+                    % str(entered_text)[:160]
+                )
             publish_btn = WebDriverWait(bro, 10).until(lambda driver: self.find_share_publish_btn(driver))
             self.click_by_js(bro, publish_btn)
             try:
@@ -3100,6 +3323,21 @@ return walk(document);
         except Exception as e:
             mylogger.error("[click_share 点击“分享” 出错 %s]" % e, exc_info=True)
             raise
+
+    @staticmethod
+    def get_contenteditable_text(ele):
+        for attribute in ('innerText', 'textContent'):
+            try:
+                value = ele.get_attribute(attribute)
+            except Exception:
+                value = None
+            if isinstance(value, str):
+                return value
+        try:
+            value = ele.text
+        except Exception:
+            value = None
+        return value if isinstance(value, str) else ''
 
     def clear_contenteditable(self, bro, ele):
         bro.execute_script("""

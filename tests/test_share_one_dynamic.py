@@ -319,6 +319,27 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 3)
         self.assertIn('required_actions', share.last_error)
 
+    def test_unknown_comment_state_aborts_before_comment_action(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        with patch.object(share, 'wait_page_ready'), patch.object(
+            share, 'is_expired_dynamic', return_value=False
+        ), patch.object(share, 'ensure_publish_cookie'), patch.object(
+            share, 'has_current_user_comment', return_value=None
+        ), patch.object(share, 'commit_comment') as commit_comment, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                browser, Mock(), 'https://www.bilibili.com/opus/123',
+                'share', 'comment', lottery_kind='plain_text',
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['comment'],
+            )
+
+        commit_comment.assert_not_called()
+        self.assertEqual(share.share_status, 3)
+        self.assertIn('评论状态无法确认', share.last_error)
+
     def test_share_flow_uses_opus_toolbar_and_confirms_forward(self):
         browser = Mock()
         chains = Mock()
@@ -2731,18 +2752,25 @@ class ShareOneDynamicTests(unittest.TestCase):
         share = DynamicShareBase()
         browser = Mock()
         browser.execute_script.return_value = True
+        editor = Mock()
+        editor.get_attribute.return_value = 'hello'
         share.wait_css = Mock(return_value=Mock())
-        share.find_comment_editor = Mock(return_value=Mock())
+        share.find_comment_editor = Mock(return_value=editor)
         share.click_by_js = Mock()
-        share.has_current_user_comment = Mock(return_value=False)
+        share.clear_contenteditable = Mock()
+        share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value={'known': True, 'comments': []})
+        share.has_new_current_user_comment = Mock(return_value=False)
 
         with patch(
             'service.share_service.share_one_dynamic.WebDriverWait'
         ) as wait, patch(
             'service.share_service.share_one_dynamic.random_sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.sleep'
         ):
             wait.return_value.until.side_effect = [
-                Mock(),
+                editor,
                 TimeoutException('comment not visible'),
             ]
             with self.assertRaisesRegex(Exception, '评论提交后未确认'):
@@ -2753,11 +2781,44 @@ class ShareOneDynamicTests(unittest.TestCase):
         browser = Mock()
         comments = Mock()
         editor = Mock()
+        editor.get_attribute.return_value = '新评论'
         share.wait_css = Mock(return_value=comments)
         share.find_comment_editor = Mock(return_value=editor)
         share.click_by_js = Mock()
         share.clear_contenteditable = Mock()
         share.has_current_user_comment = Mock(return_value=True)
+        share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value={'known': True, 'comments': []})
+        share.has_new_current_user_comment = Mock(return_value=True)
+        editor.get_attribute.return_value = '真心不错啊'
+        browser.execute_script.return_value = True
+
+        with patch(
+            'service.share_service.share_one_dynamic.WebDriverWait'
+        ) as wait, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            wait.return_value.until.side_effect = [editor, True]
+            share.commit_comment(browser, Mock(), '真心不错啊')
+
+        share.clear_contenteditable.assert_called_once_with(browser, editor)
+        editor.send_keys.assert_called_once_with('真心不错啊')
+
+    def test_comment_does_not_publish_when_editor_contains_extra_quote(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        comments = Mock()
+        editor = Mock()
+        editor.get_attribute.return_value = '新评论//@user:旧引用'
+        share.wait_css = Mock(return_value=comments)
+        share.find_comment_editor = Mock(return_value=editor)
+        share.click_by_js = Mock()
+        share.clear_contenteditable = Mock()
+        share.has_current_user_comment = Mock(return_value=False)
+        share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value={'known': True, 'comments': []})
         browser.execute_script.return_value = True
 
         with patch(
@@ -2766,10 +2827,81 @@ class ShareOneDynamicTests(unittest.TestCase):
             'service.share_service.share_one_dynamic.random_sleep'
         ):
             wait.return_value.until.side_effect = [editor, True]
-            share.commit_comment(browser, Mock(), '真心不错啊')
+            with self.assertRaisesRegex(Exception, '评论输入框内容异常'):
+                share.commit_comment(browser, Mock(), '新评论')
 
-        share.clear_contenteditable.assert_called_once_with(browser, editor)
-        editor.send_keys.assert_called_once_with('真心不错啊')
+    def test_comment_unknown_state_blocks_submission_instead_of_duplicating(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        comments = Mock()
+        share.wait_css = Mock(return_value=comments)
+        share.get_comment_context = Mock(return_value=None)
+        share.find_comment_editor = Mock(return_value=Mock())
+        share.click_by_js = Mock()
+
+        with self.assertRaisesRegex(Exception, '评论状态无法确认'):
+            share.commit_comment(browser, Mock(), '新评论')
+
+    def test_comment_commit_does_not_accept_old_comment_as_new_success(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        comments = Mock()
+        editor = Mock()
+        editor.get_attribute.return_value = '新评论'
+        share.wait_css = Mock(return_value=comments)
+        share.find_comment_editor = Mock(return_value=editor)
+        share.click_by_js = Mock()
+        share.clear_contenteditable = Mock()
+        share.has_current_user_comment = Mock(return_value=True)
+        share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
+        old_comment = {'rpid': '321634483201', 'content': '旧评论'}
+        share.get_current_user_comments = Mock(side_effect=[
+            {'known': True, 'comments': [old_comment]},
+            {'known': True, 'comments': [old_comment]},
+        ])
+        browser.execute_script.return_value = True
+
+        with patch(
+            'service.share_service.share_one_dynamic.WebDriverWait'
+        ) as wait, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            wait.return_value.until.side_effect = [editor, True]
+            with self.assertRaisesRegex(Exception, '评论提交后未确认'):
+                share.commit_comment(browser, Mock(), '新评论')
+
+    def test_new_comment_requires_new_rpid_and_matching_content(self):
+        share = DynamicShareBase()
+        share.get_current_user_comments = Mock(return_value={
+            'known': True,
+            'comments': [
+                {'rpid': 'old', 'content': '旧评论'},
+                {'rpid': 'new', 'content': '新评论'},
+            ],
+        })
+
+        self.assertTrue(share.has_new_current_user_comment(
+            Mock(), {'oid': '1', 'type': '11'}, {'old'}, '新评论'
+        ))
+        self.assertFalse(share.has_new_current_user_comment(
+            Mock(), {'oid': '1', 'type': '11'}, {'old', 'new'}, '新评论'
+        ))
+
+    def test_comment_api_extracts_only_current_users_comments(self):
+        data = {
+            'replies': [
+                {'rpid': 1, 'member': {'mid': 999}, 'content': {'message': '别人'}},
+                {'rpid': 2, 'member': {'mid': 35549700}, 'content': {'message': '我的'}},
+            ],
+            'top_replies': [
+                {'rpid': 3, 'mid': 35549700, 'content': {'message': '置顶'}},
+            ],
+        }
+
+        comments = DynamicShareBase.extract_current_user_comments(data, '35549700')
+
+        self.assertEqual([item['rpid'] for item in comments], ['2', '3'])
+        self.assertEqual([item['content'] for item in comments], ['我的', '置顶'])
 
     def test_comment_does_not_submit_when_editor_is_hidden(self):
         share = DynamicShareBase()
@@ -2777,6 +2909,8 @@ class ShareOneDynamicTests(unittest.TestCase):
         comments = Mock()
         share.wait_css = Mock(return_value=comments)
         share.click_by_js = Mock()
+        share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value={'known': True, 'comments': []})
 
         with patch('service.share_service.share_one_dynamic.WebDriverWait') as wait:
             wait.return_value.until.side_effect = TimeoutException()
@@ -2906,11 +3040,33 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 3)
         self.assertIn('manual verification', share.last_error)
 
+    def test_share_clears_prefilled_editor_before_typing(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        share.wait_clickable_css = Mock(return_value=Mock())
+        editor = Mock()
+        editor.get_attribute.return_value = 'share content'
+        share.wait_css = Mock(return_value=editor)
+        share.clear_contenteditable = Mock()
+        share.focus_contenteditable_start = Mock()
+        share.click_by_js = Mock()
+        share.find_share_publish_btn = Mock(return_value=Mock())
+        share.wait_share_success = Mock()
+
+        with patch('service.share_service.share_one_dynamic.random_sleep'):
+            share.click_share(browser, Mock(), 'share content')
+
+        share.clear_contenteditable.assert_called_once_with(browser, editor)
+        editor.send_keys.assert_called_once_with('share content')
+
     def test_publish_success_survives_stale_modal_during_confirmation(self):
         browser = Mock()
         share = DynamicShareBase()
         share.wait_clickable_css = Mock(return_value=Mock())
-        share.wait_css = Mock(return_value=Mock())
+        editor = Mock()
+        editor.get_attribute.return_value = 'share content'
+        share.wait_css = Mock(return_value=editor)
+        share.clear_contenteditable = Mock()
         share.focus_contenteditable_start = Mock()
         share.click_by_js = Mock()
         share.find_share_publish_btn = Mock(return_value=Mock())

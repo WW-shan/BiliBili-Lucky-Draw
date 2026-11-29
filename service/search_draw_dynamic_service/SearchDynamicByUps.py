@@ -936,20 +936,30 @@ class SearchDynamicByUps(object):
             raise
         SearchDynamicByUps.ensure_page_access(browser, url)
 
-    def _extract_feed_snapshot_with_retries(self, browser, up_id):
-        """Retry short-lived -352/412 responses without global cooldown."""
-        for attempt in range(1, self.FEED_API_RETRY_ATTEMPTS + 1):
+    def _extract_feed_snapshot_with_retries(self, browser, up_id, on_timeout=None):
+        """Retry transient feed failures within one bounded attempt budget."""
+        attempts = max(1, int(self.FEED_API_RETRY_ATTEMPTS))
+        for attempt in range(1, attempts + 1):
             try:
                 return self.extract_feed_snapshot_from_api(browser, up_id)
+            except TimeoutException:
+                if attempt >= attempts or on_timeout is None:
+                    raise
+                mylogger.warning(
+                    '空间动态接口超时，重载页面后重试：%s/%s',
+                    attempt,
+                    attempts,
+                )
+                on_timeout()
             except BilibiliVerificationRequired:
-                if attempt >= self.FEED_API_RETRY_ATTEMPTS:
+                if attempt >= attempts:
                     raise
                 delay = self.FEED_API_RETRY_BASE_SECONDS * attempt
                 mylogger.warning(
                     '空间动态接口临时风控，%s 秒后重试：%s/%s',
                     delay,
                     attempt,
-                    self.FEED_API_RETRY_ATTEMPTS,
+                    attempts,
                 )
                 time.sleep(delay)
         raise RuntimeError('空间动态接口重试状态异常')
@@ -963,13 +973,13 @@ class SearchDynamicByUps(object):
         if not up_match:
             raise RuntimeError('无法从订阅地址解析 UP UID：%s' % base_url)
         up_id = up_match.group(1)
-        try:
-            snapshot = self._extract_feed_snapshot_with_retries(browser, up_id)
-        except TimeoutException:
-            mylogger.warning('空间动态接口超时，重载页面后重试一次：%s', note)
+        def reload_feed_page():
             browser.get('about:blank')
             self._open_page(browser, page_url)
-            snapshot = self._extract_feed_snapshot_with_retries(browser, up_id)
+
+        snapshot = self._extract_feed_snapshot_with_retries(
+            browser, up_id, on_timeout=reload_feed_page
+        )
 
         source_is_forward_pool = note in self.FORWARD_POOL_SOURCES
         giveaway_entries = self.select_feed_giveaway_entries(

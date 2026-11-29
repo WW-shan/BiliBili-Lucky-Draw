@@ -176,6 +176,7 @@ class DynamicShareBase(object):
         self.notice_lottery_time = None
         self.publish_time = None
         self.current_user_name = None
+        self.comment_context = None
         self.last_error = None
         self.last_api_reason = None
         self.last_api_message = ''
@@ -251,6 +252,11 @@ class DynamicShareBase(object):
         try:
             bro.get(lucky_dynamic_url)
             self.wait_page_ready(bro)
+            # Performance logging is cumulative across navigations in a
+            # shared worker browser. Drain page-load events so comment API
+            # context cannot leak from the previous dynamic.
+            self.reset_comment_log(bro)
+            self.comment_context = None
             self.share_url = lucky_dynamic_url
             try:
                 self.original_dynamic_text = self.get_dynamic_text(bro)
@@ -2638,7 +2644,7 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
     COMMENT_API_MARKER = '/x/v2/reply/wbi/main'
     COMMENT_API_ENDPOINT = 'https://api.bilibili.com/x/v2/reply'
     COMMENT_API_PAGE_SIZE = 20
-    COMMENT_API_MAX_PAGES = 5
+    COMMENT_API_MAX_PAGES = 10
     COMMENT_API_TIMEOUT = 20
 
     COMMENT_API_SCRIPT = r"""
@@ -2660,6 +2666,12 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
     @staticmethod
     def normalize_comment_text(value):
         return re.sub(r'[\s\u200b]+', '', str(value or ''))
+
+    def reset_comment_log(self, bro):
+        try:
+            bro.get_log('performance')
+        except Exception:
+            pass
 
     def get_comment_context(self, bro):
         """Return the signed comment-list subject context from page traffic."""
@@ -2771,10 +2783,12 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
         max_pages = max(1, int(pages or self.COMMENT_API_MAX_PAGES))
         collected = []
         seen = set()
+        complete = False
         for page in range(1, max_pages + 1):
             data = self.fetch_comment_page(bro, context, page=page)
             if data is None:
                 return None
+            replies = data.get('replies')
             for comment in self.extract_current_user_comments(data, user_id):
                 if comment['rpid'] not in seen:
                     seen.add(comment['rpid'])
@@ -2784,11 +2798,22 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
                 total = int(page_info.get('count') or 0)
                 size = int(page_info.get('size') or self.COMMENT_API_PAGE_SIZE)
             except (TypeError, ValueError):
+                return None
+            size = max(1, size)
+            if total <= 0:
+                complete = True
                 break
-            if total <= 0 or page * max(1, size) >= total:
+            if not isinstance(replies, list) or not replies:
+                # A positive total with an empty page is an inconsistent
+                # response, not proof that the user has no comment.
+                return None
+            if page * size >= total:
+                complete = True
                 break
-            if not data.get('replies'):
-                break
+        if not complete:
+            # We stopped at the page cap with comments still unread. Do not
+            # report a false "known no comment" result.
+            return None
         return {'known': True, 'comments': collected}
 
     def has_current_user_comment(self, bro):
@@ -2797,7 +2822,10 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
         bro.execute_script(
             "arguments[0].scrollIntoView({block: 'center'});", comments
         )
-        state = self.get_current_user_comments(bro)
+        self.comment_context = self.wait_for_comment_context(bro)
+        state = self.get_current_user_comments(
+            bro, context=self.comment_context
+        )
         if state is None:
             return None
         return bool(state.get('comments'))
@@ -2805,7 +2833,9 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
     def has_new_current_user_comment(
         self, bro, context, existing_rpids, expected_content
     ):
-        state = self.get_current_user_comments(bro, context=context, pages=1)
+        state = self.get_current_user_comments(
+            bro, context=context, pages=min(3, self.COMMENT_API_MAX_PAGES)
+        )
         if state is None:
             return False
         expected = self.normalize_comment_text(expected_content)
@@ -3177,7 +3207,9 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
             bro.execute_script(
                 "arguments[0].scrollIntoView({block: 'center'});", comments
             )
-            context = self.wait_for_comment_context(bro, timeout=10)
+            context = self.comment_context or self.wait_for_comment_context(
+                bro, timeout=10
+            )
             if not context:
                 raise RuntimeError('评论状态无法确认：评论接口未加载')
             state = self.get_current_user_comments(bro, context=context)

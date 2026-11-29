@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
@@ -2886,6 +2887,38 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(share.has_new_current_user_comment(
             Mock(), {'oid': '1', 'type': '11'}, {'old', 'new'}, '新评论'
         ))
+
+    def test_comment_context_reset_discards_previous_navigation_logs(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        old_entry = {'message': json.dumps({'message': {
+            'method': 'Network.requestWillBeSent',
+            'params': {'request': {'url': 'https://api.bilibili.com/x/v2/reply/wbi/main?oid=old&type=11'}},
+        }})}
+        new_entry = {'message': json.dumps({'message': {
+            'method': 'Network.requestWillBeSent',
+            'params': {'request': {'url': 'https://api.bilibili.com/x/v2/reply/wbi/main?oid=new&type=11'}},
+        }})}
+        browser.get_log.side_effect = [[old_entry], [new_entry]]
+
+        share.reset_comment_log(browser)
+        context = share.get_comment_context(browser)
+
+        self.assertEqual(context, {'oid': 'new', 'type': '11'})
+
+    def test_truncated_comment_pagination_is_unknown_not_no_comment(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        share.fetch_comment_page = Mock(return_value={
+            'page': {'count': 100, 'size': 20, 'num': 1},
+            'replies': [],
+        })
+
+        state = share.get_current_user_comments(
+            Mock(), context={'oid': '1', 'type': '11'}, pages=1
+        )
+
+        self.assertIsNone(state)
 
     def test_comment_api_extracts_nested_current_user_reply(self):
         data = {

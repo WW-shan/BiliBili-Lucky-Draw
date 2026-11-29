@@ -3007,6 +3007,11 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
             except TimeoutException as exc:
                 raise RuntimeError('评论区已加载，但评论输入框不可用') from exc
             self.click_by_js(bro, editor)
+            # Bilibili may restore a previous draft/reply quote into the
+            # contenteditable (for example ``//@user: ...``).  Always start
+            # from an empty editor so the comment is exactly the configured
+            # text and never inherits the dynamic body or an old quote.
+            self.clear_contenteditable(bro, editor)
             editor.send_keys(str(comment_content))
             random_sleep(start=1, end=2)
             ok = bro.execute_script("""
@@ -3095,6 +3100,15 @@ return walk(document);
         except Exception as e:
             mylogger.error("[click_share 点击“分享” 出错 %s]" % e, exc_info=True)
             raise
+
+    def clear_contenteditable(self, bro, ele):
+        bro.execute_script("""
+const ele = arguments[0];
+ele.focus();
+ele.innerHTML = '';
+ele.textContent = '';
+ele.dispatchEvent(new Event('input', {bubbles: true}));
+""", ele)
 
     def focus_contenteditable_start(self, bro, ele):
         bro.execute_script("""

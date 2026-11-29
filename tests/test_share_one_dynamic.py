@@ -2748,6 +2748,29 @@ class ShareOneDynamicTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, '评论提交后未确认'):
                 share.commit_comment(browser, Mock(), 'hello')
 
+    def test_comment_clears_prefilled_editor_before_typing(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        comments = Mock()
+        editor = Mock()
+        share.wait_css = Mock(return_value=comments)
+        share.find_comment_editor = Mock(return_value=editor)
+        share.click_by_js = Mock()
+        share.clear_contenteditable = Mock()
+        share.has_current_user_comment = Mock(return_value=True)
+        browser.execute_script.return_value = True
+
+        with patch(
+            'service.share_service.share_one_dynamic.WebDriverWait'
+        ) as wait, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            wait.return_value.until.side_effect = [editor, True]
+            share.commit_comment(browser, Mock(), '真心不错啊')
+
+        share.clear_contenteditable.assert_called_once_with(browser, editor)
+        editor.send_keys.assert_called_once_with('真心不错啊')
+
     def test_comment_does_not_submit_when_editor_is_hidden(self):
         share = DynamicShareBase()
         browser = Mock()

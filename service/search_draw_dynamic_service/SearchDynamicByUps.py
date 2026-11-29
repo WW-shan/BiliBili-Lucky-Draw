@@ -92,8 +92,12 @@ class SearchDynamicByUps(object):
     RISK_CONTROL_CODES = frozenset((-352, -412, 412, -429, 429, -509))
     FEED_API_TEMPLATE = (
         'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space'
-        '?host_mid=%s&offset=&timezone_offset=-480'
+        '?host_mid=%s&offset=&timezone_offset=-480&platform=web'
+        '&features=itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote'
+        '&web_location=333.1387'
     )
+    FEED_API_RETRY_ATTEMPTS = 3
+    FEED_API_RETRY_BASE_SECONDS = 4
     TOBILI_CATALOG_API = 'https://tobili.4wdo.cn/public/v1/catalog'
     TOBILI_CATALOG_SOURCE = 'https://tobili.4wdo.cn/public/'
     TOBILI_CATALOG_NOTE = 'toBili公开目录'
@@ -932,6 +936,24 @@ class SearchDynamicByUps(object):
             raise
         SearchDynamicByUps.ensure_page_access(browser, url)
 
+    def _extract_feed_snapshot_with_retries(self, browser, up_id):
+        """Retry short-lived -352/412 responses without global cooldown."""
+        for attempt in range(1, self.FEED_API_RETRY_ATTEMPTS + 1):
+            try:
+                return self.extract_feed_snapshot_from_api(browser, up_id)
+            except BilibiliVerificationRequired:
+                if attempt >= self.FEED_API_RETRY_ATTEMPTS:
+                    raise
+                delay = self.FEED_API_RETRY_BASE_SECONDS * attempt
+                mylogger.warning(
+                    '空间动态接口临时风控，%s 秒后重试：%s/%s',
+                    delay,
+                    attempt,
+                    self.FEED_API_RETRY_ATTEMPTS,
+                )
+                time.sleep(delay)
+        raise RuntimeError('空间动态接口重试状态异常')
+
     def search_dynamic_links_by_up(
         self, browser, base_url, note, open_space_page=True
     ):
@@ -942,12 +964,12 @@ class SearchDynamicByUps(object):
             raise RuntimeError('无法从订阅地址解析 UP UID：%s' % base_url)
         up_id = up_match.group(1)
         try:
-            snapshot = self.extract_feed_snapshot_from_api(browser, up_id)
+            snapshot = self._extract_feed_snapshot_with_retries(browser, up_id)
         except TimeoutException:
             mylogger.warning('空间动态接口超时，重载页面后重试一次：%s', note)
             browser.get('about:blank')
             self._open_page(browser, page_url)
-            snapshot = self.extract_feed_snapshot_from_api(browser, up_id)
+            snapshot = self._extract_feed_snapshot_with_retries(browser, up_id)
 
         source_is_forward_pool = note in self.FORWARD_POOL_SOURCES
         giveaway_entries = self.select_feed_giveaway_entries(

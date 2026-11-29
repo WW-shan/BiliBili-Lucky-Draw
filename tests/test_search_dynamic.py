@@ -194,6 +194,18 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         with self.assertRaises(BilibiliVerificationRequired):
             SearchDynamicByUps.extract_feed_snapshot_from_api(browser, '100680137')
 
+    def test_space_feed_request_includes_bilibili_required_browser_parameters(self):
+        browser = Mock()
+        browser.execute_async_script.return_value = {'code': 0, 'items': []}
+
+        SearchDynamicByUps.extract_feed_snapshot_from_api(browser, '100680137')
+
+        endpoint = browser.execute_async_script.call_args.args[1]
+        self.assertIn('host_mid=100680137', endpoint)
+        self.assertIn('platform=web', endpoint)
+        self.assertIn('features=itemOpusStyle', endpoint)
+        self.assertIn('web_location=333.1387', endpoint)
+
     def test_space_feed_html_response_is_treated_as_verification_block(self):
         browser = Mock()
         browser.execute_async_script.return_value = {
@@ -575,6 +587,30 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         self.assertEqual(
             scanner.dynLinks_to_db.call_args.args[0], [giveaway_url, direct_url]
         )
+
+    def test_forward_feed_retries_transient_rate_limit_before_global_cooldown(self):
+        scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)
+        scanner._open_page = Mock()
+        scanner.extract_feed_snapshot_from_api = Mock(side_effect=[
+            BilibiliVerificationRequired('rate limited'),
+            {'code': 0, 'items': []},
+        ])
+        scanner.select_feed_giveaway_entries = Mock(return_value=[])
+        scanner.dynLinks_to_db = Mock()
+        browser = Mock()
+
+        with patch(
+            'service.search_draw_dynamic_service.SearchDynamicByUps.time.sleep'
+        ):
+            scanner.search_dynamic_links_by_up(
+                browser,
+                'https://space.bilibili.com/280604312/dynamic',
+                '抽奖工具人转发池',
+                open_space_page=False,
+            )
+
+        self.assertEqual(scanner.extract_feed_snapshot_from_api.call_count, 2)
+        scanner.dynLinks_to_db.assert_called_once_with([], 'https://space.bilibili.com/280604312/dynamic', '抽奖工具人转发池')
 
     def test_forward_feed_uses_neutral_origin_instead_of_rate_limited_space_page(self):
         scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)

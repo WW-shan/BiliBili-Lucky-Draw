@@ -93,7 +93,9 @@ class DynamicShareBase(object):
 
     OWN_FEED_API_TEMPLATE = (
         'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space'
-        '?host_mid=%s&offset=%s&timezone_offset=-480&features=itemOpusStyle'
+        '?host_mid=%s&offset=%s&timezone_offset=-480&platform=web'
+        '&features=itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote'
+        '&web_location=333.1387'
     )
     OWN_FEED_SCRIPT = r'''
         const endpoint = arguments[0];
@@ -2730,14 +2732,18 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
             return []
         comments = []
         seen = set()
-        sources = []
+        pending = []
         for key in ('replies', 'top_replies'):
             value = data.get(key)
             if isinstance(value, list):
-                sources.extend(value)
-        for reply in sources:
+                pending.extend(value)
+        while pending:
+            reply = pending.pop(0)
             if not isinstance(reply, dict):
                 continue
+            nested = reply.get('replies')
+            if isinstance(nested, list):
+                pending.extend(nested)
             member = reply.get('member') or {}
             reply_mid = str(reply.get('mid') or member.get('mid') or '').strip()
             if reply_mid != user_id:

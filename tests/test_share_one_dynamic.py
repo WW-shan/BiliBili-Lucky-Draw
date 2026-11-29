@@ -2887,6 +2887,24 @@ class ShareOneDynamicTests(unittest.TestCase):
             Mock(), {'oid': '1', 'type': '11'}, {'old', 'new'}, '新评论'
         ))
 
+    def test_comment_api_extracts_nested_current_user_reply(self):
+        data = {
+            'replies': [{
+                'rpid': 10,
+                'member': {'mid': 999},
+                'content': {'message': '别人'},
+                'replies': [{
+                    'rpid': 11,
+                    'member': {'mid': 35549700},
+                    'content': {'message': '我的回复'},
+                }],
+            }],
+        }
+
+        comments = DynamicShareBase.extract_current_user_comments(data, '35549700')
+
+        self.assertEqual(comments, [{'rpid': '11', 'content': '我的回复'}])
+
     def test_comment_api_extracts_only_current_users_comments(self):
         data = {
             'replies': [
@@ -3039,6 +3057,22 @@ class ShareOneDynamicTests(unittest.TestCase):
         click_share.assert_not_called()
         self.assertEqual(share.share_status, 3)
         self.assertIn('manual verification', share.last_error)
+
+    def test_own_feed_request_includes_full_browser_feed_parameters(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        browser = Mock()
+        browser.execute_async_script.return_value = {
+            'code': 0, 'items': [], 'has_more': False, 'offset': '',
+        }
+
+        share._find_forward_in_own_feed(browser, '123', set())
+
+        endpoint = browser.execute_async_script.call_args.args[1]
+        self.assertIn('host_mid=35549700', endpoint)
+        self.assertIn('platform=web', endpoint)
+        self.assertIn('features=itemOpusStyle', endpoint)
+        self.assertIn('web_location=333.1387', endpoint)
 
     def test_share_clears_prefilled_editor_before_typing(self):
         browser = Mock()

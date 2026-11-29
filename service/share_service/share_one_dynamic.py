@@ -445,15 +445,14 @@ class DynamicShareBase(object):
                 'message': '缺少官方抽奖业务ID',
             }
         url = self._official_lottery_url(business_type, business_id)
-        bro.get(url)
-        try:
-            self.wait_css(bro, '.lottery-result, .join-button', timeout=15)
-        except TimeoutException:
-            return {
-                'completed': False,
-                'expired': False,
-                'message': '官方抽奖页面未加载完成',
-            }
+        success_words = (
+            '已成功参与', '参与成功', '已参与抽奖',
+            '预约成功', '已预约并抽奖',
+        )
+        pending_words = (
+            '一键预约抽奖', '预约抽奖', '立即预约',
+            '参与抽奖', '立即参与', '确认参与', '参与活动',
+        )
 
         def read_state():
             body = ''
@@ -463,7 +462,9 @@ class DynamicShareBase(object):
                 pass
             join_buttons = []
             try:
-                join_buttons = bro.find_elements(By.CSS_SELECTOR, '.join-button') or []
+                join_buttons = bro.find_elements(
+                    By.CSS_SELECTOR, '.join-button, .reserve-btn'
+                ) or []
             except Exception:
                 pass
             if not isinstance(join_buttons, (list, tuple)):
@@ -471,45 +472,181 @@ class DynamicShareBase(object):
             button_text = ''
             button_class = ''
             for button in join_buttons:
-                text = str(getattr(button, 'text', '') or '').strip()
+                try:
+                    text = str(button.text or '').strip()
+                except StaleElementReferenceException:
+                    continue
+                except Exception:
+                    text = ''
                 if not text:
                     try:
                         text = str(button.get_attribute('innerText') or '').strip()
+                    except StaleElementReferenceException:
+                        continue
                     except Exception:
                         text = ''
                 if text and not button_text:
                     button_text = text
                 try:
                     button_class = str(button.get_attribute('class') or '')
+                except StaleElementReferenceException:
+                    continue
                 except Exception:
                     button_class = ''
             return body, button_text, button_class
 
-        body, button_text, button_class = read_state()
-        if '已成功参与' in body or '参与成功' in body or '已参与抽奖' in body:
-            return {'completed': True, 'expired': False, 'message': ''}
-        if any(word in body for word in ('活动已结束', '抽奖已结束', '已开奖', '已结束')):
-            return {'completed': False, 'expired': True, 'message': '官方抽奖已结束'}
-        if 'join-button--disable' in button_class and button_text:
-            return {'completed': True, 'expired': False, 'message': ''}
-        if button_text and any(
-            word in button_text for word in ('参与抽奖', '立即参与', '确认参与', '参与活动')
-        ):
-            buttons = bro.find_elements(By.CSS_SELECTOR, '.join-button')
-            if buttons:
-                self.click_by_js(bro, buttons[0])
-                time.sleep(2)
+        def log_failure_state(body, button_text, button_class):
+            compact_body = ' '.join(str(body or '').split())[-500:]
+            compact_button = ' '.join(str(button_text or '').split())[:120]
+            compact_class = ' '.join(str(button_class or '').split())[:120]
+            mylogger.warning(
+                '官方抽奖 H5 未确认参与：button=%r class=%r body_tail=%r',
+                compact_button,
+                compact_class,
+                compact_body,
+            )
+
+        def has_network_error_state(text):
+            return any(
+                marker in str(text or '')
+                for marker in (
+                    '电波无法到达',
+                    '请检查网络',
+                    '网络异常',
+                    '加载失败',
+                    '请求失败',
+                )
+            )
+
+        def has_ended_state(text):
+            return any(
+                word in str(text or '')
+                for word in (
+                    '活动已结束', '抽奖已结束', '已开奖', '已结束',
+                )
+            )
+
+        max_attempts = 5
+        attempt = 0
+        shell_refreshes = 0
+        while attempt < max_attempts:
+            attempt += 1
+            bro.get(url)
+            try:
+                self.wait_css(
+                    bro,
+                    '.lottery-result, .join-button, .reserve-btn',
+                    timeout=15,
+                )
+            except TimeoutException:
+                shell_refreshes += 1
+                if shell_refreshes < max_attempts:
+                    time.sleep(0.5)
+                    continue
+                return {
+                    'completed': False,
+                    'expired': False,
+                    'message': '官方抽奖页面未加载完成',
+                }
+
+            # The page shell can render before the reservation state and the
+            # action button are settled. Only explicit success text is trusted.
+            state_deadline = time.monotonic() + 8
+            body, button_text, button_class = read_state()
+            while (
+                (
+                    not button_text
+                    or (
+                        button_text
+                        and not any(word in button_text for word in success_words)
+                        and '抽奖已失效' not in button_text
+                    )
+                )
+                and not has_network_error_state(body)
+                and time.monotonic() < state_deadline
+            ):
+                time.sleep(0.25)
                 body, button_text, button_class = read_state()
-                if '已成功参与' in body or '参与成功' in body or '已参与抽奖' in body:
-                    return {'completed': True, 'expired': False, 'message': ''}
-                if 'join-button--disable' in button_class:
-                    return {'completed': True, 'expired': False, 'message': ''}
-                if any(word in body for word in ('活动已结束', '抽奖已结束', '已开奖', '已结束')):
-                    return {'completed': False, 'expired': True, 'message': '官方抽奖已结束'}
+
+            if (
+                any(word in body for word in success_words)
+                or any(word in button_text for word in success_words)
+            ):
+                return {'completed': True, 'expired': False, 'message': ''}
+            if has_ended_state(body):
+                return {
+                    'completed': False,
+                    'expired': True,
+                    'message': '官方抽奖已结束',
+                }
+
+            if has_network_error_state(body):
+                if attempt < max_attempts:
+                    mylogger.info(
+                        '官方抽奖 H5 临时加载失败，刷新后重试：%s/%s',
+                        attempt,
+                        max_attempts,
+                    )
+                    time.sleep(min(8, 2 ** attempt))
+                    continue
+                log_failure_state(body, button_text, button_class)
+                return {
+                    'completed': False,
+                    'expired': False,
+                    'message': '官方抽奖页面加载失败',
+                }
+
+            if '抽奖已失效' in body or '抽奖已失效' in button_text:
+                if attempt < max_attempts:
+                    time.sleep(0.5)
+                    continue
+                log_failure_state(body, button_text, button_class)
+                return {
+                    'completed': False,
+                    'expired': False,
+                    'message': button_text or '抽奖已失效',
+                }
+
+            if button_text and any(word in button_text for word in pending_words):
+                buttons = bro.find_elements(
+                    By.CSS_SELECTOR, '.join-button, .reserve-btn'
+                )
+                if buttons:
+                    self.click_by_js(bro, buttons[0])
+                    time.sleep(2)
+                    body, button_text, button_class = read_state()
+                    if (
+                        any(word in body for word in success_words)
+                        or any(word in button_text for word in success_words)
+                    ):
+                        return {
+                            'completed': True,
+                            'expired': False,
+                            'message': '',
+                        }
+                    if has_ended_state(body):
+                        return {
+                            'completed': False,
+                            'expired': True,
+                            'message': '官方抽奖已结束',
+                        }
+                    if attempt < max_attempts:
+                        time.sleep(0.5)
+                        continue
+
+            log_failure_state(body, button_text, button_class)
+            return {
+                'completed': False,
+                'expired': False,
+                'message': button_text or '官方抽奖条件未完成',
+            }
+
+        # Defensive fallback: an unexpected control-flow path must never
+        # return None to the caller and crash the action pipeline.
         return {
             'completed': False,
             'expired': False,
-            'message': button_text or '官方抽奖条件未完成',
+            'message': '官方抽奖状态未确认',
         }
 
     @staticmethod

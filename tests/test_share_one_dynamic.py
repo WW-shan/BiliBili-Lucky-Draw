@@ -1,6 +1,7 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock, patch
+import unittest.mock
 
 from selenium.common.exceptions import StaleElementReferenceException, TimeoutException
 
@@ -2017,6 +2018,464 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertTrue(result['completed'])
         self.assertFalse(result['expired'])
+
+    def test_official_participation_clicks_reservation_button_and_confirms_success(self):
+        browser = Mock()
+        body = Mock()
+        body.text = '抽奖条件：预约直播\n一键预约抽奖'
+        browser.find_element.return_value = body
+        reserve_button = Mock()
+        reserve_button.text = '一键预约抽奖'
+        reserve_button.get_attribute.side_effect = lambda name: (
+            'reserve-btn v-btn v-btn--primary' if name == 'class' else ''
+        )
+        browser.find_elements.side_effect = lambda by, selector: (
+            [reserve_button] if selector == '.join-button, .reserve-btn' else []
+        )
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        share.click_by_js = Mock(side_effect=lambda driver, button: setattr(
+            body, 'text', '已预约并抽奖\n预约成功，已参与抽奖'
+        ) or setattr(reserve_button, 'text', '已预约并抽奖'))
+
+        result = share.verify_official_participation(
+            browser, business_type=10, business_id='5899067'
+        )
+
+        share.click_by_js.assert_called_once_with(browser, reserve_button)
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_retries_after_click_without_success_state(self):
+        browser = Mock()
+        body = Mock()
+        body.text = '抽奖条件：预约直播\n一键预约抽奖'
+        browser.find_element.return_value = body
+        pending_button = Mock()
+        pending_button.text = '一键预约抽奖'
+        pending_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--primary'
+        success_button = Mock()
+        success_button.text = '已预约并抽奖'
+        success_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        states = {'clicked': 0, 'reads': 0}
+
+        def find_elements(by, selector):
+            states['reads'] += 1
+            if states['clicked'] and states['reads'] >= 3:
+                body.text = '抽奖条件：预约直播\n已预约并抽奖'
+                return [success_button]
+            return [pending_button]
+
+        def click(driver, button):
+            states['clicked'] += 1
+
+        browser.find_elements.side_effect = find_elements
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        share.click_by_js = Mock(side_effect=click)
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertIsNotNone(result)
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_accepts_existing_reservation_state(self):
+        browser = Mock()
+        browser.find_element.return_value = Mock(
+            text='抽奖条件：预约直播\n已预约并抽奖'
+        )
+        reserve_button = Mock()
+        reserve_button.text = '已预约并抽奖'
+        reserve_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        browser.find_elements.side_effect = lambda by, selector: (
+            [reserve_button] if selector == '.join-button, .reserve-btn' else []
+        )
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        share.click_by_js = Mock()
+
+        result = share.verify_official_participation(
+            browser, business_type=10, business_id='5899067'
+        )
+
+        share.click_by_js.assert_not_called()
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_ignores_stale_button_during_rerender(self):
+        browser = Mock()
+        browser.find_element.return_value = Mock(
+            text='抽奖条件：预约直播\n已预约并抽奖\n预约成功，已参与抽奖'
+        )
+        stale_button = Mock()
+        type(stale_button).text = unittest.mock.PropertyMock(
+            side_effect=StaleElementReferenceException('stale')
+        )
+        browser.find_elements.return_value = [stale_button]
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        result = share.verify_official_participation(
+            browser, business_type=10, business_id='5899067'
+        )
+
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_waits_for_delayed_reservation_content(self):
+        browser = Mock()
+        body = Mock()
+        body.text = '抽奖条件：预约直播'
+        browser.find_element.return_value = body
+        reserve_button = Mock()
+        reserve_button.text = '已预约并抽奖'
+        reserve_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        calls = {'count': 0}
+
+        def find_elements(by, selector):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                return []
+            body.text = '抽奖条件：预约直播\n已预约并抽奖'
+            return [reserve_button]
+
+        browser.find_elements.side_effect = find_elements
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_refreshes_transient_invalid_page(self):
+        browser = Mock()
+        body = Mock()
+        body.text = '抽奖条件：预约直播\n抽奖已失效'
+        browser.find_element.return_value = body
+        invalid_button = Mock()
+        invalid_button.text = '抽奖已失效'
+        invalid_button.get_attribute.return_value = 'join-button join-button--disable'
+        reserve_button = Mock()
+        reserve_button.text = '已预约并抽奖'
+        reserve_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        calls = {'count': 0}
+
+        def find_elements(by, selector):
+            calls['count'] += 1
+            if calls['count'] == 1:
+                return [invalid_button]
+            body.text = '抽奖条件：预约直播\n已预约并抽奖'
+            return [reserve_button]
+
+        browser.find_elements.side_effect = find_elements
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertGreaterEqual(browser.get.call_count, 2)
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_retries_transient_shell_timeout(self):
+        browser = Mock()
+        body = Mock(text='抽奖条件：预约直播\n已预约并抽奖')
+        browser.find_element.return_value = body
+        reserve_button = Mock()
+        reserve_button.text = '已预约并抽奖'
+        reserve_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        browser.find_elements.return_value = [reserve_button]
+        share = DynamicShareBase()
+        share.wait_css = Mock(side_effect=[
+            TimeoutException('first load timed out'),
+            Mock(),
+        ])
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertEqual(browser.get.call_count, 2)
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_stops_after_bounded_shell_timeouts(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        share.wait_css = Mock(side_effect=TimeoutException('shell unavailable'))
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertEqual(browser.get.call_count, 5)
+        self.assertFalse(result['completed'])
+        self.assertFalse(result['expired'])
+        self.assertEqual(result['message'], '官方抽奖页面未加载完成')
+
+    def test_official_participation_logs_sanitized_state_on_failure(self):
+        browser = Mock()
+        browser.find_element.return_value = Mock(text='抽奖条件：预约直播\n抽奖已失效')
+        invalid_button = Mock()
+        invalid_button.text = '抽奖已失效'
+        invalid_button.get_attribute.return_value = 'join-button join-button--disable'
+        browser.find_elements.return_value = [invalid_button]
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.monotonic',
+            side_effect=[0, 0, 0, 0, 0, 0, 16, 16, 16],
+        ), patch(
+            'service.share_service.share_one_dynamic.mylogger.warning'
+        ) as warning:
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertFalse(result['completed'])
+        warning.assert_called()
+        log_text = ' '.join(str(call.args) for call in warning.call_args_list)
+        self.assertIn('抽奖已失效', log_text)
+        self.assertNotIn('SESSDATA', log_text)
+        self.assertNotIn('bili_jct', log_text)
+
+    def test_official_participation_waits_for_stale_condition_text_to_settle(self):
+        browser = Mock()
+        body = Mock()
+        body.text = '互动条件：关注我、转发本动态\n关注UP主并转发抽奖动态'
+        browser.find_element.return_value = body
+        stale_button = Mock()
+        stale_button.text = '关注UP主并转发抽奖动态'
+        stale_button.get_attribute.return_value = 'join-button'
+        browser.find_elements.return_value = [stale_button]
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        calls = {'count': 0}
+
+        def find_element(by, selector):
+            calls['count'] += 1
+            if calls['count'] >= 4:
+                body.text = '抽奖条件：预约直播\n已预约并抽奖'
+                stale_button.text = '已预约并抽奖'
+                stale_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+            return body
+
+        browser.find_element.side_effect = find_element
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_refreshes_network_error_page(self):
+        browser = Mock()
+        body = Mock(text='电波无法到达，请检查网络，稍后再试')
+        browser.find_element.return_value = body
+        browser.find_elements.return_value = []
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        reserve_button = Mock()
+        reserve_button.text = '已预约并抽奖'
+        reserve_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        calls = {'count': 0}
+
+        def navigate(url):
+            calls['count'] += 1
+            if calls['count'] >= 2:
+                body.text = '抽奖条件：预约直播\n已预约并抽奖'
+                browser.find_elements.return_value = [reserve_button]
+
+        browser.get.side_effect = navigate
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertEqual(browser.get.call_count, 2)
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_retries_network_error_after_first_deadline(self):
+        browser = Mock()
+        body = Mock(text='电波无法到达，请检查网络，稍后再试')
+        browser.find_element.return_value = body
+        browser.find_elements.return_value = []
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        reserve_button = Mock()
+        reserve_button.text = '已预约并抽奖'
+        reserve_button.get_attribute.return_value = 'reserve-btn v-btn v-btn--info'
+        calls = {'count': 0}
+
+        def navigate(url):
+            calls['count'] += 1
+            if calls['count'] == 3:
+                body.text = '抽奖条件：预约直播\n已预约并抽奖'
+                browser.find_elements.return_value = [reserve_button]
+
+        browser.get.side_effect = navigate
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.monotonic',
+            side_effect=range(0, 100, 10),
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertEqual(browser.get.call_count, 3)
+        self.assertTrue(result['completed'])
+        self.assertFalse(result['expired'])
+
+    def test_official_participation_uses_bounded_backoff_for_network_errors(self):
+        browser = Mock()
+        browser.find_element.return_value = Mock(
+            text='电波无法到达，请检查网络，稍后再试'
+        )
+        browser.find_elements.return_value = []
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ) as sleep, patch(
+            'service.share_service.share_one_dynamic.time.monotonic',
+            side_effect=[0] * 16 + [100],
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertEqual(browser.get.call_count, 5)
+        self.assertFalse(result['completed'])
+        self.assertFalse(result['expired'])
+        backoff_delays = [
+            call.args[0] for call in sleep.call_args_list
+            if call.args and call.args[0] >= 2
+        ]
+        self.assertEqual(backoff_delays, [2, 4, 8, 8])
+
+    def test_official_participation_keeps_persistent_network_error_incomplete(self):
+        browser = Mock()
+        browser.find_element.return_value = Mock(
+            text='电波无法到达，请检查网络，稍后再试'
+        )
+        browser.find_elements.return_value = []
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.monotonic',
+            side_effect=[0] * 16 + [100],
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertEqual(browser.get.call_count, 5)
+        self.assertFalse(result['completed'])
+        self.assertFalse(result['expired'])
+        self.assertEqual(result['message'], '官方抽奖页面加载失败')
+
+    def test_official_participation_keeps_persistent_invalid_page_incomplete(self):
+        browser = Mock()
+        browser.find_element.return_value = Mock(text='抽奖条件：预约直播\n抽奖已失效')
+        invalid_button = Mock()
+        invalid_button.text = '抽奖已失效'
+        invalid_button.get_attribute.return_value = 'join-button join-button--disable'
+        browser.find_elements.return_value = [invalid_button]
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.monotonic',
+            side_effect=[0, 0, 0, 0, 0, 0, 16, 16, 16],
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertFalse(result['completed'])
+        self.assertFalse(result['expired'])
+        self.assertEqual(result['message'], '抽奖已失效')
+
+    def test_official_participation_returns_failure_after_final_click_without_success(self):
+        browser = Mock()
+        body = Mock(text='抽奖条件：预约直播\n一键预约抽奖')
+        browser.find_element.return_value = body
+        pending_button = Mock()
+        pending_button.text = '一键预约抽奖'
+        pending_button.get_attribute.side_effect = lambda name: (
+            'reserve-btn v-btn v-btn--primary' if name == 'class' else ''
+        )
+        states = {'clicks': 0, 'reads': 0}
+
+        def find_elements(by, selector):
+            if selector != '.join-button, .reserve-btn':
+                return []
+            states['reads'] += 1
+            return [pending_button]
+
+        def click(driver, button):
+            states['clicks'] += 1
+
+        browser.find_elements.side_effect = find_elements
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+        share.click_by_js = Mock(side_effect=click)
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ), patch(
+            'service.share_service.share_one_dynamic.time.monotonic',
+            side_effect=lambda: 9 * states['reads'],
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5899067'
+            )
+
+        self.assertIsNotNone(result)
+        self.assertFalse(result['completed'])
+        self.assertFalse(result['expired'])
+        self.assertEqual(result['message'], '一键预约抽奖')
+        self.assertEqual(states['clicks'], 5)
 
     def test_official_participation_reports_incomplete_h5_conditions(self):
         browser = Mock()

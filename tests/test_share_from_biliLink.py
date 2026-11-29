@@ -402,7 +402,8 @@ class BiliLinkShareTests(unittest.TestCase):
     def test_missing_csrf_cookie_stops_before_any_dynamic_action(self):
         service = BiliLinkShare.__new__(BiliLinkShare)
         service.user_id = '35549700'
-        service.bro = Mock()
+        browser = Mock()
+        service.bro = browser
         service.chains = Mock()
         service.owns_browser = True
         service.statistics_dao = Mock()
@@ -430,7 +431,7 @@ class BiliLinkShareTests(unittest.TestCase):
         login.ensure_publish_cookie.assert_called_once_with()
         dynamic_share.assert_not_called()
         service.share_info_dao.query_shareInfo_by_shareUrl.assert_not_called()
-        service.bro.quit.assert_called_once_with()
+        browser.quit.assert_called_once_with()
 
     def test_expired_dynamic_is_removed_from_ready_rule_queue(self):
         service = self.build_service()
@@ -592,6 +593,151 @@ class BiliLinkShareTests(unittest.TestCase):
             url='https://www.bilibili.com/opus/1270000000000000001', status=1
         )
         dynamic_share.assert_not_called()
+
+    def test_h5_network_failure_is_reverified_in_clean_session_without_repeating_actions(self):
+        service = self.build_service()
+        service.owns_browser = True
+        service.bro = Mock()
+        service.chains = Mock()
+        service.share_info_dao.query_shareInfo_by_shareUrl.return_value = []
+        service.get_today_dynamic_links.return_value = [{
+            'dyn_url': 'https://www.bilibili.com/opus/1270000000000000001',
+            'lottery_kind': 'official',
+            'lottery_rule': (
+                "{'official_business_type': 10, "
+                "'official_business_id': '5899067'}"
+            ),
+        }]
+        login = Mock()
+        login.login_by_cookie.return_value = '35549700'
+        login.ensure_publish_cookie.return_value = None
+        dynamic = Mock()
+        dynamic.share_status = 3
+        dynamic.status = 3
+        dynamic.last_error = '官方抽奖未确认参与：官方抽奖页面加载失败'
+        dynamic.get_risk_control_evidence.return_value = None
+        dynamic.verify_official_participation.return_value = {
+            'completed': True,
+            'expired': False,
+            'message': '',
+        }
+        old_browser = service.bro
+        clean_browser = Mock()
+        clean_chains = Mock()
+
+        with patch(
+            'service.share_service.share_from_biliLink.LoginService',
+            return_value=login,
+        ), patch(
+            'service.share_service.share_from_biliLink.DynamicShareBase',
+            return_value=dynamic,
+        ), patch(
+            'service.share_service.share_from_biliLink.init_webdriver',
+            return_value=(clean_browser, clean_chains),
+        ) as webdriver, patch(
+            'service.share_service.share_from_biliLink.force_delete_selenium_session',
+        ) as force_delete, patch(
+            'service.share_service.share_from_biliLink.get_random_share_content',
+            return_value='share',
+        ), patch(
+            'service.share_service.share_from_biliLink.get_random_comment_content',
+            return_value='comment',
+        ):
+            service.do_share_by_links()
+
+        old_browser.quit.assert_called_once_with()
+        self.assertIn(((old_browser,), {}), force_delete.call_args_list)
+        webdriver.assert_called_once_with()
+        dynamic.share_one.assert_called_once()
+        dynamic.verify_official_participation.assert_called_once_with(
+            clean_browser, business_type=10, business_id='5899067'
+        )
+        self.assertIsNone(dynamic.last_error)
+        service.share_info_dao.insert_shareInfo.assert_called_once_with(dynamic)
+        service.draw_dynamic_dao.update_sharedUrl.assert_called_once_with(
+            url='https://www.bilibili.com/opus/1270000000000000001', status=1
+        )
+        service.scan_cache_dao.save_failure.assert_not_called()
+        service.lottery_ready_dao.delete_by_url.assert_not_called()
+
+    def test_clean_session_reverification_never_closes_caller_owned_browser(self):
+        service = self.build_service()
+        original_browser = service.bro
+        data = {
+            'dyn_url': 'https://www.bilibili.com/opus/1270000000000000001',
+            'lottery_rule': (
+                "{'official_business_type': 10, "
+                "'official_business_id': '5899067'}"
+            ),
+        }
+
+        with patch(
+            'service.share_service.share_from_biliLink.init_webdriver'
+        ) as webdriver, patch(
+            'service.share_service.share_from_biliLink.force_delete_selenium_session'
+        ) as force_delete:
+            result = service._verify_official_in_clean_session(data)
+
+        self.assertIsNone(result)
+        webdriver.assert_not_called()
+        force_delete.assert_not_called()
+        self.assertIs(service.bro, original_browser)
+
+    def test_clean_session_reverification_failure_keeps_retry_semantics(self):
+        service = self.build_service()
+        service.owns_browser = True
+        service.bro = Mock()
+        service.chains = Mock()
+        service.share_info_dao.query_shareInfo_by_shareUrl.return_value = []
+        service.get_today_dynamic_links.return_value = [{
+            'dyn_url': 'https://www.bilibili.com/opus/1270000000000000001',
+            'lottery_kind': 'official',
+            'lottery_rule': (
+                "{'official_business_type': 10, "
+                "'official_business_id': '5899067'}"
+            ),
+        }]
+        login = Mock()
+        login.login_by_cookie.return_value = '35549700'
+        login.ensure_publish_cookie.return_value = None
+        dynamic = Mock()
+        dynamic.share_status = 3
+        dynamic.status = 3
+        dynamic.last_error = '官方抽奖未确认参与：官方抽奖页面加载失败'
+        dynamic.get_risk_control_evidence.return_value = None
+        dynamic.verify_official_participation.return_value = {
+            'completed': False,
+            'expired': False,
+            'message': '官方抽奖页面加载失败',
+        }
+
+        with patch(
+            'service.share_service.share_from_biliLink.LoginService',
+            return_value=login,
+        ), patch(
+            'service.share_service.share_from_biliLink.DynamicShareBase',
+            return_value=dynamic,
+        ), patch(
+            'service.share_service.share_from_biliLink.init_webdriver',
+            return_value=(Mock(), Mock()),
+        ), patch(
+            'service.share_service.share_from_biliLink.force_delete_selenium_session',
+        ), patch(
+            'service.share_service.share_from_biliLink.get_random_share_content',
+            return_value='share',
+        ), patch(
+            'service.share_service.share_from_biliLink.get_random_comment_content',
+            return_value='comment',
+        ):
+            service.do_share_by_links()
+
+        dynamic.verify_official_participation.assert_called_once()
+        self.assertTrue(dynamic.last_error)
+        service.draw_dynamic_dao.update_sharedUrl.assert_called_once_with(
+            url='https://www.bilibili.com/opus/1270000000000000001', status=0
+        )
+        service.scan_cache_dao.save_failure.assert_called_once()
+        service.lottery_ready_dao.delete_by_url.assert_called_once()
 
 
 if __name__ == '__main__':

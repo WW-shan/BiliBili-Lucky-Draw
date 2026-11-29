@@ -45,6 +45,87 @@ class BiliLinkShare(object):
         self.statistics_dao = StatisticsDao(db)
         mylogger.info("启动：根据B站up主的分享链接进行抽奖动态转发!")
 
+    @staticmethod
+    def _is_official_h5_transient_failure(error):
+        text = str(error or '')
+        return (
+            '官方抽奖未确认参与' in text
+            and any(marker in text for marker in (
+                '官方抽奖页面加载失败',
+                '官方抽奖页面未加载完成',
+            ))
+        )
+
+    @staticmethod
+    def _official_business_from_rule(data):
+        rule = BiliLinkShare._parse_rule_payload(data.get('lottery_rule'))
+        return (
+            rule.get('official_business_type', 1),
+            str(rule.get('official_business_id') or '').strip(),
+        )
+
+    @staticmethod
+    def _parse_rule_payload(value):
+        if isinstance(value, dict):
+            return dict(value)
+        if not value:
+            return {}
+        try:
+            parsed = json.loads(str(value))
+        except Exception:
+            try:
+                parsed = ast.literal_eval(str(value))
+            except Exception:
+                return {}
+        return dict(parsed) if isinstance(parsed, dict) else {}
+
+    def _release_browser(self, browser):
+        if browser is None:
+            return
+        try:
+            browser.quit()
+        except Exception:
+            mylogger.warning('关闭浏览器会话失败', exc_info=True)
+        force_delete_selenium_session(browser)
+
+    def _verify_official_in_clean_session(self, data):
+        business_type, business_id = self._official_business_from_rule(data)
+        if not business_id:
+            return None
+        # The worker owns the browser it created for the dynamic actions. A
+        # fresh verification needs a new session, but Selenium is configured
+        # with one slot; retaining the old session makes the new driver wait
+        # until timeout. Caller-owned browsers are never closed here.
+        if not self.owns_browser:
+            # Do not close or replace a browser supplied by a caller. In the
+            # current worker each account owns its session, so this branch is
+            # only a safety boundary for future callers.
+            return None
+        if self.bro is not None:
+            old_browser = self.bro
+            self.bro = None
+            self.chains = None
+            self._release_browser(old_browser)
+        try:
+            browser, chains = init_webdriver()
+            self.bro = browser
+            self.chains = chains
+            LoginService(browser, chains, self.user_id).login_by_cookie()
+            checker = DynamicShareBase()
+            checker.user_id = self.user_id
+            return checker.verify_official_participation(
+                browser,
+                business_type=business_type,
+                business_id=business_id,
+            )
+        except Exception:
+            mylogger.warning(
+                '独立 H5 会话复验失败，保留待重试：%s',
+                data.get('dyn_url') or '',
+                exc_info=True,
+            )
+            return None
+
     def do_share_by_links(self):
         do_share_cnt = 0
         success_share_cnt = 0
@@ -136,7 +217,17 @@ class BiliLinkShare(object):
                             'B站安全风控（%s），已停止自动转发：%s'
                             % (evidence, lucky_dynamic_url)
                         )
-                    if '未能从动态标题解析UP主UID' in str(dyn.last_error):
+                    if self._is_official_h5_transient_failure(dyn.last_error):
+                        mylogger.info(
+                            '动态动作后 H5 会话异常，改用独立会话复验参与状态：%s',
+                            lucky_dynamic_url,
+                        )
+                        participation = self._verify_official_in_clean_session(data)
+                        if participation and participation.get('completed'):
+                            dyn.last_error = None
+                            dyn.share_status = 0
+                            dyn.status = 0
+                    if dyn.last_error and '未能从动态标题解析UP主UID' in str(dyn.last_error):
                         canonical_url = self._canonical_opus_url(lucky_dynamic_url)
                         if canonical_url and canonical_url != lucky_dynamic_url:
                             mylogger.warning(
@@ -235,11 +326,9 @@ class BiliLinkShare(object):
             except Exception:
                 mylogger.error('写入转发统计失败', exc_info=True)
             if self.owns_browser and self.bro is not None:
-                try:
-                    self.bro.quit()
-                except Exception:
-                    mylogger.warning('关闭转发浏览器失败', exc_info=True)
-                force_delete_selenium_session(self.bro)
+                self._release_browser(self.bro)
+                self.bro = None
+                self.chains = None
 
     @staticmethod
     def _canonical_opus_url(url):

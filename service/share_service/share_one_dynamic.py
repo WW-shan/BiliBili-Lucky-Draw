@@ -1032,12 +1032,16 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 current_source = re.search(r'/(\d+)(?:\?|$)', str(bro.current_url))
                 requested_source = re.search(r'/(\d+)(?:\?|$)', str(source_url))
                 if (
-                    not current_source
-                    or not requested_source
-                    or current_source.group(1) != requested_source.group(1)
+                    not getattr(self, '_detail_page_opened', False)
+                    and (
+                        not current_source
+                        or not requested_source
+                        or current_source.group(1) != requested_source.group(1)
+                    )
                 ):
                     bro.get(source_url)
                     self.wait_page_ready(bro)
+                    self._detail_page_opened = True
             except Exception:
                 return False
         body_text = self._recover_opus_content_text(bro)
@@ -1909,9 +1913,18 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             }
 
         dynamic_id = match.group(1)
+        self._detail_page_opened = False
         # 互动抽奖固定 business_type=1；预约抽奖需要先解析 reserve.rid，
         # 再用 business_type=10 查询。不能把这两种查询混成一个参数。
         item = self._fetch_dynamic_detail_item(bro, lucky_dynamic_url)
+        try:
+            current_url = str(getattr(bro, 'current_url', '') or '')
+            if not getattr(self, '_detail_page_opened', False) and str(lucky_dynamic_url) not in current_url:
+                bro.get(lucky_dynamic_url)
+                self.wait_page_ready(bro)
+                self._detail_page_opened = True
+        except Exception:
+            pass
         page_text = self._page_text_with_comments(bro)
         if self.is_manual_requirement(page_text):
             return {

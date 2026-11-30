@@ -999,6 +999,22 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertIn('视频的评论区', text)
 
+    def test_official_notice_opens_current_dynamic_before_manual_page_check(self):
+        share = DynamicShareBase()
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '预约有奖'},
+        ]}}}}
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+        share._page_text_with_comments = Mock(return_value='预约有奖')
+        browser = Mock()
+        browser.current_url = 'https://www.bilibili.com/'
+
+        share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/123', retries=1
+        )
+
+        browser.get.assert_called_once_with('https://www.bilibili.com/opus/123')
+
     def test_page_body_manual_video_comment_blocks_official_notice(self):
         share = DynamicShareBase()
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [

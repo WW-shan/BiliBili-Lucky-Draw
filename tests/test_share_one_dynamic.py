@@ -320,6 +320,17 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 3)
         self.assertIn('required_actions', share.last_error)
 
+    def test_reserved_page_state_is_detected_before_reserve_action(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        body = Mock()
+        body.text = '预约有奖\n已预约\n评论 26'
+        browser.find_element.return_value = body
+
+        self.assertTrue(share.is_reserved_on_page(browser))
+        body.text = '预约有奖\n预约\n评论 26'
+        self.assertFalse(share.is_reserved_on_page(browser))
+
     def test_reserve_component_check_text_confirms_reservation(self):
         share = DynamicShareBase()
         item = {'modules': {'module_dynamic': {'additional': {'reserve': {
@@ -344,7 +355,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         share.verify_official_participation = Mock(return_value={
             'completed': False,
             'expired': False,
-            'message': '官方抽奖页面加载失败',
+            'message': '官方抽奖页面加载失败：临时',
         })
         browser = Mock()
 

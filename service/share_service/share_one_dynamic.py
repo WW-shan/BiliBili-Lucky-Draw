@@ -274,6 +274,18 @@ class DynamicShareBase(object):
                     action for action in self.required_actions
                     if action != 'reserve'
                 ]
+            if (
+                self.reserve_required
+                and not self.reserve_confirmed
+                and self.is_reserved_on_page(bro)
+            ):
+                # The detail rule string may be incomplete or stale. The
+                # rendered reserve component is an independent confirmation.
+                self.reserve_confirmed = True
+                self.required_actions = [
+                    action for action in self.required_actions
+                    if action != 'reserve'
+                ]
             dynamic_match = re.search(r'/(\d+)(?:\?|$)', str(lucky_dynamic_url))
             official_business_type = int(
                 saved_rule.get('official_business_type') or 1
@@ -389,15 +401,18 @@ class DynamicShareBase(object):
                         '官方抽奖已结束，跳过url：%s', lucky_dynamic_url
                     )
                     return
+                participation_message = str(
+                    participation.get('message') or ''
+                )
                 if (
                     not participation.get('completed')
                     and self.reserve_confirmed
                     and self.reserve_required
-                    and participation.get('message') in (
+                    and any(marker in participation_message for marker in (
                         '官方抽奖页面加载失败',
                         '官方抽奖页面未加载完成',
                         '官方抽奖状态未确认',
-                    )
+                    ))
                 ):
                     # The dynamic's official reserve component already says
                     # "已预约". The separate H5 result page is sometimes
@@ -3409,6 +3424,35 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
         except Exception:
             mylogger.error('[click_favorite 点击收藏出错]', exc_info=True)
             raise
+
+    def is_reserved_on_page(self, bro):
+        """Return whether the current page shows a completed reservation."""
+        for selector in (
+            '.reserve-btn', '[class*="reserve"] button',
+            '.bili-dyn-card-reserve button', '[class*="reserve"]',
+        ):
+            try:
+                elements = self.get_visible_elements(bro, selector)
+            except Exception:
+                elements = []
+            for element in elements:
+                try:
+                    value = str(
+                        element.get_attribute('innerText') or element.text or ''
+                    ).strip()
+                except Exception:
+                    continue
+                if any(marker in value for marker in ('已预约', '预约成功')):
+                    return True
+        try:
+            body_text = str(bro.find_element(By.TAG_NAME, 'body').text or '')
+        except Exception:
+            return False
+        if any(marker in body_text for marker in ('直播预约', '预约有奖')) and any(
+            marker in body_text for marker in ('已预约', '预约成功')
+        ):
+            return True
+        return False
 
     def click_reserve(self, bro, chains):
         """

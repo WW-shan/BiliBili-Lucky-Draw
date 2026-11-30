@@ -335,7 +335,12 @@ class DynamicShareBase(object):
                 if existing_comment:
                     mylogger.info("当前账号已评论，跳过评论")
                 else:
-                    self.commit_comment(bro, chains, comment_content)
+                    effective_comment = self.comment_content_for_rule(
+                        comment_content,
+                        lottery_rule=lottery_rule,
+                        original_texts=self.original_texts or self.original_dynamic_text,
+                    )
+                    self.commit_comment(bro, chains, effective_comment)
                 random_sleep()
             if 'forward' in self.required_actions:
                 already_forwarded = self.is_already_forwarded(
@@ -440,6 +445,31 @@ class DynamicShareBase(object):
             except Exception:
                 return {}
         return dict(parsed) if isinstance(parsed, dict) else {}
+
+    @classmethod
+    def comment_content_for_rule(cls, comment_content, lottery_rule=None, original_texts=None):
+        """Prefer a quoted comment phrase required by the giveaway rule."""
+        rule = cls._coerce_rule_payload(lottery_rule)
+        texts = []
+        if rule.get('text'):
+            texts.append(str(rule['text']))
+        if isinstance(original_texts, (list, tuple)):
+            texts.extend(str(item) for item in original_texts if item)
+        elif original_texts:
+            texts.append(str(original_texts))
+        combined = ' '.join(texts)
+        patterns = (
+            r'评论(?:区)?\s*(?:留言|写下|留下|回复|评论|写|说)?\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
+            r'(?:留言|写下|留下|回复)\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
+        )
+        for pattern in patterns:
+            match = re.search(pattern, combined)
+            if not match:
+                continue
+            phrase = re.sub(r'\s+', ' ', match.group(1)).strip()
+            if phrase:
+                return phrase
+        return str(comment_content or '')
 
     @staticmethod
     def _official_lottery_url(business_type=1, business_id=''):
@@ -2674,7 +2704,21 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
             pass
 
     def get_comment_context(self, bro):
-        """Return the signed comment-list subject context from page traffic."""
+        """Return the current dynamic's comment subject context."""
+        # The Bilibili comment custom element publishes its authoritative
+        # subject as data-params="type,oid".  Prefer it over performance logs,
+        # which can contain requests from a previous navigation.
+        try:
+            params = bro.execute_script("""
+const root = document.querySelector('bili-comments');
+return root ? root.getAttribute('data-params') : null;
+""")
+        except Exception:
+            params = None
+        if isinstance(params, str):
+            parts = [part.strip() for part in params.split(',')]
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                return {'oid': parts[1], 'type': parts[0]}
         try:
             entries = bro.get_log('performance') or []
         except Exception:
@@ -2720,7 +2764,8 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
             'type': comment_type,
             'pn': max(1, int(page)),
             'ps': self.COMMENT_API_PAGE_SIZE,
-            'sort': 2,
+            # Bilibili sort=0 is chronological; sort=2 sorts by reply count.
+            'sort': 0,
         })
         try:
             bro.set_script_timeout(self.COMMENT_API_TIMEOUT)
@@ -2745,7 +2790,7 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
         comments = []
         seen = set()
         pending = []
-        for key in ('replies', 'top_replies'):
+        for key in ('replies', 'hots', 'top_replies'):
             value = data.get(key)
             if isinstance(value, list):
                 pending.extend(value)
@@ -2770,8 +2815,10 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
             })
         return comments
 
-    def get_current_user_comments(self, bro, context=None, pages=None):
-        """Return a definitive current-user comment snapshot, or None if unknown."""
+    def get_current_user_comments(
+        self, bro, context=None, pages=None, require_complete=True
+    ):
+        """Return a current-user comment snapshot, or None if unknown."""
         user_id = str(self.user_id or '').strip()
         if not user_id:
             user_id = str(self.get_current_user_id(bro) or '').strip()
@@ -2810,7 +2857,7 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
             if page * size >= total:
                 complete = True
                 break
-        if not complete:
+        if not complete and require_complete:
             # We stopped at the page cap with comments still unread. Do not
             # report a false "known no comment" result.
             return None
@@ -2834,7 +2881,10 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
         self, bro, context, existing_rpids, expected_content
     ):
         state = self.get_current_user_comments(
-            bro, context=context, pages=min(3, self.COMMENT_API_MAX_PAGES)
+            bro,
+            context=context,
+            pages=min(3, self.COMMENT_API_MAX_PAGES),
+            require_complete=False,
         )
         if state is None:
             return False
@@ -3215,6 +3265,12 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
             state = self.get_current_user_comments(bro, context=context)
             if state is None:
                 raise RuntimeError('评论状态无法确认：评论列表读取失败')
+            if state.get('comments'):
+                # The precheck may have raced with a reply posted elsewhere.
+                # Re-check immediately before opening the editor and never
+                # create a duplicate comment.
+                mylogger.info('发布前发现当前账号已有评论，跳过重复评论')
+                return
             existing_rpids = {
                 str(comment.get('rpid') or '')
                 for comment in state.get('comments') or []

@@ -320,6 +320,27 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 3)
         self.assertIn('required_actions', share.last_error)
 
+    def test_share_one_uses_required_comment_phrase(self):
+        browser = Mock()
+        chains = Mock()
+        share = DynamicShareBase()
+        with patch.object(share, 'wait_page_ready'), patch.object(
+            share, 'is_expired_dynamic', return_value=False
+        ), patch.object(share, 'ensure_publish_cookie'), patch.object(
+            share, 'has_current_user_comment', return_value=False
+        ), patch.object(share, 'commit_comment') as commit_comment, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                browser, chains, 'https://www.bilibili.com/opus/123',
+                'share', '随机评论', lottery_kind='plain_text',
+                lottery_rule={'text': '关注+评论「想当体验官」，12.05随机抽1位。'},
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['comment'],
+            )
+
+        commit_comment.assert_called_once_with(browser, chains, '想当体验官')
+
     def test_unknown_comment_state_aborts_before_comment_action(self):
         browser = Mock()
         share = DynamicShareBase()
@@ -2843,6 +2864,38 @@ class ShareOneDynamicTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, '评论状态无法确认'):
             share.commit_comment(browser, Mock(), '新评论')
 
+    def test_comment_content_uses_required_quoted_phrase(self):
+        share = DynamicShareBase()
+
+        content = share.comment_content_for_rule(
+            '随机评论',
+            {'text': '关注+评论「想当体验官」，12.05随机抽1位。'},
+        )
+
+        self.assertEqual(content, '想当体验官')
+
+    def test_comment_commit_skips_if_existing_comment_appears_before_publish(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        comments = Mock()
+        editor = Mock()
+        editor.get_attribute.return_value = '新评论'
+        share.wait_css = Mock(return_value=comments)
+        share.find_comment_editor = Mock(return_value=editor)
+        share.click_by_js = Mock()
+        share.clear_contenteditable = Mock()
+        share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
+        share.comment_context = {'oid': '417133530', 'type': '11'}
+        share.get_current_user_comments = Mock(return_value={
+            'known': True,
+            'comments': [{'rpid': 'old', 'content': '旧评论'}],
+        })
+
+        share.commit_comment(browser, Mock(), '新评论')
+
+        share.click_by_js.assert_not_called()
+        editor.send_keys.assert_not_called()
+
     def test_comment_commit_does_not_accept_old_comment_as_new_success(self):
         share = DynamicShareBase()
         browser = Mock()
@@ -2857,7 +2910,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         share.get_comment_context = Mock(return_value={'oid': '417133530', 'type': '11'})
         old_comment = {'rpid': '321634483201', 'content': '旧评论'}
         share.get_current_user_comments = Mock(side_effect=[
-            {'known': True, 'comments': [old_comment]},
+            {'known': True, 'comments': []},
             {'known': True, 'comments': [old_comment]},
         ])
         browser.execute_script.return_value = True
@@ -2887,6 +2940,30 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(share.has_new_current_user_comment(
             Mock(), {'oid': '1', 'type': '11'}, {'old', 'new'}, '新评论'
         ))
+
+    def test_comment_context_uses_current_comment_element_params(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        browser.execute_script.return_value = '11,417133530'
+
+        context = share.get_comment_context(browser)
+
+        self.assertEqual(context, {'oid': '417133530', 'type': '11'})
+
+    def test_comment_api_uses_time_sort_for_latest_comments(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'data': {'page': {'count': 0, 'size': 20, 'num': 1}, 'replies': []},
+        }
+
+        share.fetch_comment_page(
+            browser, {'oid': '417133530', 'type': '11'}, page=1
+        )
+
+        endpoint = browser.execute_async_script.call_args.args[1]
+        self.assertIn('sort=0', endpoint)
 
     def test_comment_context_reset_discards_previous_navigation_logs(self):
         share = DynamicShareBase()
@@ -2919,6 +2996,20 @@ class ShareOneDynamicTests(unittest.TestCase):
         )
 
         self.assertIsNone(state)
+
+    def test_comment_api_extracts_hot_current_user_comment(self):
+        data = {
+            'replies': [],
+            'hots': [{
+                'rpid': 12,
+                'member': {'mid': 35549700},
+                'content': {'message': '热评也是我的'},
+            }],
+        }
+
+        comments = DynamicShareBase.extract_current_user_comments(data, '35549700')
+
+        self.assertEqual(comments, [{'rpid': '12', 'content': '热评也是我的'}])
 
     def test_comment_api_extracts_nested_current_user_reply(self):
         data = {

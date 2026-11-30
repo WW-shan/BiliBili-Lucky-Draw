@@ -177,6 +177,8 @@ class DynamicShareBase(object):
         self.publish_time = None
         self.current_user_name = None
         self.comment_context = None
+        self.reserve_confirmed = False
+        self.reserve_required = False
         self.last_error = None
         self.last_api_reason = None
         self.last_api_message = ''
@@ -265,6 +267,13 @@ class DynamicShareBase(object):
             saved_rule_text = str(lottery_rule or '').strip()
             has_saved_rule = saved_rule_text not in ('', '{}', 'None', 'null')
             saved_rule = self._coerce_rule_payload(lottery_rule)
+            self.reserve_confirmed = bool(saved_rule.get('official_reserved'))
+            self.reserve_required = 'reserve' in self.required_actions
+            if self.reserve_confirmed and self.reserve_required:
+                self.required_actions = [
+                    action for action in self.required_actions
+                    if action != 'reserve'
+                ]
             dynamic_match = re.search(r'/(\d+)(?:\?|$)', str(lucky_dynamic_url))
             official_business_type = int(
                 saved_rule.get('official_business_type') or 1
@@ -380,6 +389,29 @@ class DynamicShareBase(object):
                         '官方抽奖已结束，跳过url：%s', lucky_dynamic_url
                     )
                     return
+                if (
+                    not participation.get('completed')
+                    and self.reserve_confirmed
+                    and self.reserve_required
+                    and participation.get('message') in (
+                        '官方抽奖页面加载失败',
+                        '官方抽奖页面未加载完成',
+                        '官方抽奖状态未确认',
+                    )
+                ):
+                    # The dynamic's official reserve component already says
+                    # "已预约". The separate H5 result page is sometimes
+                    # unavailable, but this component is authoritative for
+                    # the reservation action.
+                    mylogger.info(
+                        '预约组件已确认完成，忽略不可用的 H5 结果页：%s',
+                        lucky_dynamic_url,
+                    )
+                    participation = {
+                        'completed': True,
+                        'expired': False,
+                        'message': '',
+                    }
                 if not participation.get('completed'):
                     raise Exception(
                         '官方抽奖未确认参与：%s'
@@ -447,6 +479,23 @@ class DynamicShareBase(object):
             except Exception:
                 return {}
         return dict(parsed) if isinstance(parsed, dict) else {}
+
+    @staticmethod
+    def is_manual_requirement(text):
+        """Detect a lottery that must be completed on a video/other object."""
+        normalized = re.sub(r'\s+', '', str(text or ''))
+        if not normalized:
+            return False
+        video_comment = (
+            any(marker in normalized for marker in (
+                '视频评论区', '视频下方的评论区', '视频下方评论区',
+            ))
+            or re.search(r'视频[^。！!\n]{0,12}评论区', normalized)
+        )
+        external_action = any(marker in normalized for marker in (
+            '截图', '不要发在动态', '不要转发动态', '不要转发', '不要在动态',
+        ))
+        return bool(video_comment and external_action)
 
     @classmethod
     def comment_content_for_rule(cls, comment_content, lottery_rule=None, original_texts=None):
@@ -1174,6 +1223,17 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         if not normalized:
             return result
 
+        # Some posts require actions on a different object, for example
+        # posting a screenshot in a video's comment section while explicitly
+        # forbidding a dynamic forward. The bot cannot safely complete that
+        # workflow by acting on this dynamic.
+        if cls.is_manual_requirement(normalized):
+            result.update(
+                kind='manual_requirement',
+                reason='requires_video_comment',
+            )
+            return result
+
         # A live giveaway often says "开奖/名单/截止"; those are schedule
         # words unless the post actually reports that a draw is finished.
         # "获奖名单" alone can be a future promise ("将在评论区公布
@@ -1310,6 +1370,31 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             direct_comment_prompt=direct_comment_prompt,
         )
         result.update(action_details)
+        # Explicit negative instructions override keyword-derived actions.
+        # Do not forward when the post says the action belongs elsewhere or
+        # must not be performed on this dynamic.
+        if any(marker in normalized for marker in (
+            '不要转发动态', '不要转发', '禁止转发', '勿转发', '别转发',
+            '不要发在动态', '不要在动态',
+        )):
+            result['required_actions'] = [
+                action for action in result.get('required_actions', [])
+                if action != 'forward'
+            ]
+            result['has_forward'] = False
+            if result.get('action') == 'forward':
+                result['action'] = next(
+                    (
+                        action for action in (
+                            'reserve', 'comment', 'follow', 'like',
+                            'favorite', 'coin',
+                        )
+                        if action in result['required_actions']
+                    ),
+                    None,
+                )
+            if not result['required_actions']:
+                result['has_action'] = False
         # Creators often mention completed earlier rounds in the same post as
         # a live giveaway ("往期皆已开奖"). Those clauses describe history,
         # not the status of the current draw.
@@ -1409,11 +1494,11 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         result.update(
             confirmed=True,
             kind='plain_text_lottery',
-            action=action_details['action'],
-            required_actions=action_details['required_actions'],
+            action=result.get('action'),
+            required_actions=result.get('required_actions') or [],
             reason='verified_text_rules',
             has_prize=bool(has_prize),
-            has_action=bool(action_details['required_actions']),
+            has_action=bool(result.get('required_actions')),
             action_certainty='implicit' if ('抽取' in normalized or '赠送' in normalized or '赢取' in normalized) and not any(word in action_scope for word in ('关注', '点赞', '评论', '留言', '转发', '五连', '三连')) else 'explicit',
         )
         return result
@@ -1517,6 +1602,25 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         # previously forced ordinary text giveaways into the official
         # notice endpoint and produced spurious -9999 responses.
         return None
+
+    @classmethod
+    def _reserve_component_done(cls, item):
+        if not isinstance(item, dict):
+            return False
+        modules = item.get('modules') or {}
+        if isinstance(modules, list):
+            module_dynamic = {}
+            for module in modules:
+                if isinstance(module, dict) and module.get('module_dynamic'):
+                    module_dynamic = module.get('module_dynamic') or {}
+                    break
+        else:
+            module_dynamic = modules.get('module_dynamic') or {}
+        reserve = (module_dynamic.get('additional') or {}).get('reserve') or {}
+        button = reserve.get('button') or {}
+        check = button.get('check') or {}
+        text = str(check.get('text') or '').strip()
+        return any(marker in text for marker in ('已预约', '预约成功'))
 
     @staticmethod
     def _notice_endpoint(business_id, business_type):
@@ -1776,6 +1880,16 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         # 互动抽奖固定 business_type=1；预约抽奖需要先解析 reserve.rid，
         # 再用 business_type=10 查询。不能把这两种查询混成一个参数。
         item = self._fetch_dynamic_detail_item(bro, lucky_dynamic_url)
+        try:
+            page_text = bro.find_element(By.TAG_NAME, 'body').text or ''
+        except Exception:
+            page_text = ''
+        if self.is_manual_requirement(page_text):
+            return {
+                'confirmed': False,
+                'retryable': False,
+                'reason': 'requires_video_comment',
+            }
         if item is None:
             reason = self.last_api_reason or 'detail_unavailable'
             if (
@@ -1800,6 +1914,13 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         if not self._dynamic_item_text(item).strip():
             self._restore_draw_text_from_page(bro, item, lucky_dynamic_url)
         classification = self.classify_lottery_item(item)
+        if classification.get('kind') == 'manual_requirement':
+            return {
+                'confirmed': False,
+                'retryable': False,
+                'reason': classification.get('reason') or 'manual_requirement',
+                'lottery_rule': classification,
+            }
         required_actions = classification.get('required_actions') or []
         if classification.get('confirmed') and 'coin' in required_actions:
             # Coin is a scarce, user-owned asset. Do not spend it without an
@@ -1899,6 +2020,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                             'official_followed': result.get('followed'),
                             'official_reposted': result.get('reposted'),
                             'official_participated': result.get('participated'),
+                            'official_reserved': self._reserve_component_done(item),
                             'official_status': result.get('status'),
                             'need_post': result.get('need_post'),
                             'lottery_feed_limit': result.get('lottery_feed_limit'),

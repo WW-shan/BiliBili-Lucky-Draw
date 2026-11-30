@@ -320,6 +320,54 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 3)
         self.assertIn('required_actions', share.last_error)
 
+    def test_reserve_component_check_text_confirms_reservation(self):
+        share = DynamicShareBase()
+        item = {'modules': {'module_dynamic': {'additional': {'reserve': {
+            'rid': '5906384',
+            'button': {'check': {'text': '已预约', 'status': 1}},
+        }}}}}
+
+        self.assertTrue(share._reserve_component_done(item))
+        self.assertFalse(share._reserve_component_done({
+            'modules': {'module_dynamic': {'additional': {'reserve': {
+                'button': {'check': {'text': '预约', 'status': 0}},
+            }}}}}
+        ))
+
+    def test_reserve_component_success_survives_h5_page_network_failure(self):
+        share = DynamicShareBase()
+        share.wait_page_ready = Mock()
+        share.is_expired_dynamic = Mock(return_value=False)
+        share.ensure_publish_cookie = Mock()
+        share.click_reserve = Mock()
+        share.is_already_forwarded = Mock(return_value=True)
+        share.verify_official_participation = Mock(return_value={
+            'completed': False,
+            'expired': False,
+            'message': '官方抽奖页面加载失败',
+        })
+        browser = Mock()
+
+        with patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                browser, Mock(), 'https://www.bilibili.com/opus/123',
+                'share', 'comment', lottery_kind='official',
+                lottery_rule={
+                    'text': '预约有奖：答题资格',
+                    'official_business_type': 10,
+                    'official_business_id': '5906384',
+                    'official_reserved': True,
+                },
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['reserve', 'forward'],
+            )
+
+        share.click_reserve.assert_not_called()
+        self.assertEqual(share.share_status, 0)
+        self.assertIsNone(share.last_error)
+
     def test_share_one_uses_required_comment_phrase(self):
         browser = Mock()
         chains = Mock()
@@ -932,6 +980,49 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(result['retryable'])
         browser.execute_async_script.assert_not_called()
 
+    def test_page_body_manual_video_comment_blocks_official_notice(self):
+        share = DynamicShareBase()
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '预约有奖：答题资格'},
+        ]}}}}
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+        share._has_official_lottery_component = Mock(return_value=True)
+        browser = Mock()
+        browser.find_element.return_value.text = (
+            '评论区：把截图发在这个视频的评论区，不要发在动态，也不要转发动态。'
+        )
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/123', retries=1
+        )
+
+        self.assertFalse(result['confirmed'])
+        self.assertFalse(result['retryable'])
+        self.assertEqual(result['reason'], 'requires_video_comment')
+        browser.execute_async_script.assert_not_called()
+
+    def test_video_comment_requirement_is_not_sent_to_official_notice(self):
+        share = DynamicShareBase()
+        text = (
+            '预约有奖 答题资格。把三连和分享成功的截图发在这个视频的评论区，即可参与抽奖。'
+            '不要发在动态，也不要转发动态！'
+        )
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': text},
+        ]}}}}
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+        share._has_official_lottery_component = Mock(return_value=True)
+        browser = Mock()
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/123', retries=1
+        )
+
+        self.assertFalse(result['confirmed'])
+        self.assertFalse(result['retryable'])
+        self.assertEqual(result['reason'], 'requires_video_comment')
+        browser.execute_async_script.assert_not_called()
+
     def test_ambiguous_prize_wording_is_not_auto_confirmed(self):
         item = {'modules': {'module_dynamic': {
             'desc': {'rich_text_nodes': [
@@ -982,6 +1073,35 @@ class ShareOneDynamicTests(unittest.TestCase):
                 ]}}}}
                 result = DynamicShareBase.classify_lottery_item(item)
                 self.assertFalse(result['confirmed'])
+
+    def test_explicit_no_forward_rule_does_not_require_forward(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '关注并评论即可参与，不要转发动态，抽1位送鼠标垫。'},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertIn('follow', result['required_actions'])
+        self.assertIn('comment', result['required_actions'])
+        self.assertNotIn('forward', result['required_actions'])
+
+    def test_video_comment_manual_requirement_is_rejected(self):
+        text = (
+            '抽复兴号单机测试资格！！抽奖！！！转发主播的视频换更多热度！'
+            '直播预约：答题资格！预约有奖：答题资格！*1份。'
+            '把三连和分享成功的截图发在这个视频的评论区，即可参与抽奖。'
+            '注意！是视频评论区，三连、分享的内容也是针对这一个视频！'
+            '不要发在动态，也不要转发动态！'
+        )
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': text},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertFalse(result['confirmed'])
+        self.assertEqual(result['reason'], 'requires_video_comment')
 
     def test_product_giveaway_with_nonstandard_short_action_is_confirmed(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [

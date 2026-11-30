@@ -2874,6 +2874,29 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertEqual(content, '想当体验官')
 
+    def test_comment_content_extracts_colon_required_phrase(self):
+        share = DynamicShareBase()
+
+        content = share.comment_content_for_rule(
+            '随机评论',
+            {'text': '关注+评论：「想当体验官」，抽1位。'},
+        )
+
+        self.assertEqual(content, '想当体验官')
+
+    def test_comment_precheck_requires_matching_required_phrase(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        share.wait_css = Mock(return_value=Mock())
+        share.get_comment_context = Mock(return_value={'oid': '1', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value={
+            'known': True,
+            'comments': [{'rpid': 'old', 'content': '随机评论'}],
+        })
+
+        self.assertFalse(share.has_current_user_comment(Mock(), expected_content='想当体验官'))
+        self.assertTrue(share.has_current_user_comment(Mock()))
+
     def test_comment_commit_skips_if_existing_comment_appears_before_publish(self):
         share = DynamicShareBase()
         browser = Mock()
@@ -2888,7 +2911,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         share.comment_context = {'oid': '417133530', 'type': '11'}
         share.get_current_user_comments = Mock(return_value={
             'known': True,
-            'comments': [{'rpid': 'old', 'content': '旧评论'}],
+            'comments': [{'rpid': 'old', 'content': '新评论'}],
         })
 
         share.commit_comment(browser, Mock(), '新评论')
@@ -2993,6 +3016,20 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         state = share.get_current_user_comments(
             Mock(), context={'oid': '1', 'type': '11'}, pages=1
+        )
+
+        self.assertIsNone(state)
+
+    def test_comment_pagination_rejects_total_regression(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        share.fetch_comment_page = Mock(side_effect=[
+            {'page': {'count': 59, 'size': 20, 'num': 1}, 'replies': [{'rpid': 1}]},
+            {'page': {'count': 0, 'size': 20, 'num': 2}, 'replies': []},
+        ])
+
+        state = share.get_current_user_comments(
+            Mock(), context={'oid': '1', 'type': '11'}, pages=2
         )
 
         self.assertIsNone(state)

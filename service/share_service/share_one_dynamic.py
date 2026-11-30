@@ -250,12 +250,12 @@ class DynamicShareBase(object):
             return
         self.original_texts = list(original_texts or [])
         try:
+            # Drain the previous navigation's performance log before loading
+            # this dynamic. If the fallback path must inspect network traffic,
+            # the new page's comment request remains visible.
+            self.reset_comment_log(bro)
             bro.get(lucky_dynamic_url)
             self.wait_page_ready(bro)
-            # Performance logging is cumulative across navigations in a
-            # shared worker browser. Drain page-load events so comment API
-            # context cannot leak from the previous dynamic.
-            self.reset_comment_log(bro)
             self.comment_context = None
             self.share_url = lucky_dynamic_url
             try:
@@ -327,7 +327,14 @@ class DynamicShareBase(object):
                 self.click_reserve(bro, chains)
                 random_sleep()
             if 'comment' in self.required_actions:
-                existing_comment = self.has_current_user_comment(bro)
+                effective_comment = self.comment_content_for_rule(
+                    comment_content,
+                    lottery_rule=lottery_rule,
+                    original_texts=self.original_texts or self.original_dynamic_text,
+                )
+                existing_comment = self.has_current_user_comment(
+                    bro, expected_content=effective_comment
+                )
                 if existing_comment is None:
                     # Treat an unreadable comment list as unknown, never as
                     # proof that the account has not commented.
@@ -335,11 +342,6 @@ class DynamicShareBase(object):
                 if existing_comment:
                     mylogger.info("当前账号已评论，跳过评论")
                 else:
-                    effective_comment = self.comment_content_for_rule(
-                        comment_content,
-                        lottery_rule=lottery_rule,
-                        original_texts=self.original_texts or self.original_dynamic_text,
-                    )
                     self.commit_comment(bro, chains, effective_comment)
                 random_sleep()
             if 'forward' in self.required_actions:
@@ -459,8 +461,8 @@ class DynamicShareBase(object):
             texts.append(str(original_texts))
         combined = ' '.join(texts)
         patterns = (
-            r'评论(?:区)?\s*(?:留言|写下|留下|回复|评论|写|说)?\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
-            r'(?:留言|写下|留下|回复)\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
+            r'评论(?:区)?\s*[:：]?\s*(?:留言|写下|留下|回复|评论|写|说)?\s*[:：]?\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
+            r'(?:留言|写下|留下|回复)\s*[:：]?\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
         )
         for pattern in patterns:
             match = re.search(pattern, combined)
@@ -2831,6 +2833,7 @@ return root ? root.getAttribute('data-params') : null;
         collected = []
         seen = set()
         complete = False
+        expected_total = None
         for page in range(1, max_pages + 1):
             data = self.fetch_comment_page(bro, context, page=page)
             if data is None:
@@ -2847,6 +2850,12 @@ return root ? root.getAttribute('data-params') : null;
             except (TypeError, ValueError):
                 return None
             size = max(1, size)
+            if expected_total is None:
+                expected_total = total
+            elif total != expected_total:
+                # A page count that changes or drops mid-pagination means the
+                # snapshot is not trustworthy.
+                return None
             if total <= 0:
                 complete = True
                 break
@@ -2863,8 +2872,8 @@ return root ? root.getAttribute('data-params') : null;
             return None
         return {'known': True, 'comments': collected}
 
-    def has_current_user_comment(self, bro):
-        """Return True/False only when the comment API gives a definitive state."""
+    def has_current_user_comment(self, bro, expected_content=None):
+        """Return whether the definitive comment state satisfies the action."""
         comments = self.wait_css(bro, 'bili-comments', timeout=20)
         bro.execute_script(
             "arguments[0].scrollIntoView({block: 'center'});", comments
@@ -2875,7 +2884,16 @@ return root ? root.getAttribute('data-params') : null;
         )
         if state is None:
             return None
-        return bool(state.get('comments'))
+        own_comments = state.get('comments') or []
+        if not own_comments:
+            return False
+        if expected_content is None:
+            return True
+        expected = self.normalize_comment_text(expected_content)
+        return any(
+            self.normalize_comment_text(comment.get('content')) == expected
+            for comment in own_comments
+        )
 
     def has_new_current_user_comment(
         self, bro, context, existing_rpids, expected_content
@@ -3265,11 +3283,16 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
             state = self.get_current_user_comments(bro, context=context)
             if state is None:
                 raise RuntimeError('评论状态无法确认：评论列表读取失败')
-            if state.get('comments'):
-                # The precheck may have raced with a reply posted elsewhere.
-                # Re-check immediately before opening the editor and never
-                # create a duplicate comment.
-                mylogger.info('发布前发现当前账号已有评论，跳过重复评论')
+            expected_text = self.normalize_comment_text(comment_content)
+            existing_comments = state.get('comments') or []
+            if any(
+                self.normalize_comment_text(comment.get('content'))
+                == expected_text
+                for comment in existing_comments
+            ):
+                # The precheck may have raced with the same comment posted
+                # elsewhere. Do not create a duplicate.
+                mylogger.info('发布前发现相同评论已存在，跳过重复评论')
                 return
             existing_rpids = {
                 str(comment.get('rpid') or '')
@@ -3285,7 +3308,6 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
             # contenteditable (for example ``//@user: ...``).  Clear and
             # verify the editor before publishing so a stale quote can never
             # be submitted with the configured comment.
-            expected_text = self.normalize_comment_text(comment_content)
             entered_text = ''
             for attempt in range(2):
                 self.clear_contenteditable(bro, editor)

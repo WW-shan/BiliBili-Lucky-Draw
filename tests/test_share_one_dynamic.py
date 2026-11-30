@@ -980,6 +980,25 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(result['retryable'])
         browser.execute_async_script.assert_not_called()
 
+    def test_page_text_helper_loads_comments_before_manual_check(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        first_body = Mock()
+        first_body.text = '预约有奖：答题资格'
+        comments = Mock()
+        second_body = Mock()
+        second_body.text = '预约有奖：答题资格'
+        manual_body = Mock()
+        manual_body.text = '评论区：把截图发在这个视频的评论区，不要发在动态。'
+        browser.find_element.side_effect = [
+            first_body, comments, second_body, manual_body,
+        ]
+
+        with patch('service.share_service.share_one_dynamic.time.sleep'):
+            text = share._page_text_with_comments(browser, wait_seconds=1)
+
+        self.assertIn('视频的评论区', text)
+
     def test_page_body_manual_video_comment_blocks_official_notice(self):
         share = DynamicShareBase()
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [

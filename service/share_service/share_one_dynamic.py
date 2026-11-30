@@ -1866,6 +1866,38 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             'status': None,
         }
 
+    def _page_text_with_comments(self, bro, wait_seconds=4):
+        """Read the rendered page, loading comments when the post has a reserve card."""
+        try:
+            body = bro.find_element(By.TAG_NAME, 'body').text or ''
+        except Exception:
+            body = ''
+        if not isinstance(body, str):
+            return ''
+        if self.is_manual_requirement(body):
+            return body
+        if not any(marker in body for marker in ('预约', '视频评论区', '评论区')):
+            return body
+        try:
+            comments = bro.find_element(By.CSS_SELECTOR, 'bili-comments')
+            bro.execute_script(
+                "arguments[0].scrollIntoView({block: 'center'});", comments
+            )
+        except Exception:
+            return body
+        deadline = time.monotonic() + max(0, float(wait_seconds))
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            try:
+                body = bro.find_element(By.TAG_NAME, 'body').text or ''
+            except Exception:
+                break
+            if not isinstance(body, str):
+                return ''
+            if self.is_manual_requirement(body):
+                return body
+        return body
+
     def fetch_official_lottery_notice(self, bro, lucky_dynamic_url, retries=3):
         """返回结构化官方抽奖校验结果，不执行任何社交动作。"""
         match = re.search(r'/(\d+)(?:\?|$)', str(lucky_dynamic_url))
@@ -1880,10 +1912,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         # 互动抽奖固定 business_type=1；预约抽奖需要先解析 reserve.rid，
         # 再用 business_type=10 查询。不能把这两种查询混成一个参数。
         item = self._fetch_dynamic_detail_item(bro, lucky_dynamic_url)
-        try:
-            page_text = bro.find_element(By.TAG_NAME, 'body').text or ''
-        except Exception:
-            page_text = ''
+        page_text = self._page_text_with_comments(bro)
         if self.is_manual_requirement(page_text):
             return {
                 'confirmed': False,

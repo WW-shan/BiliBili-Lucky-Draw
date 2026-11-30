@@ -3076,13 +3076,18 @@ return root ? root.getAttribute('data-params') : null;
                 current_name = self.get_current_user_name(bro)
             except Exception:
                 current_name = None
-            if (
+            visible_has_name = bool(
                 current_name
-                and len(visible_text.strip()) >= 20
-                and not any(
+                and any(
                     line.strip() == current_name
                     for line in visible_text.splitlines()
                 )
+            )
+            if visible_has_name:
+                return True
+            if (
+                current_name
+                and len(visible_text.strip()) >= 20
             ):
                 self.comment_state_fallback_empty = True
                 mylogger.warning(

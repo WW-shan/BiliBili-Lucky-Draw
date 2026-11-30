@@ -177,6 +177,7 @@ class DynamicShareBase(object):
         self.publish_time = None
         self.current_user_name = None
         self.comment_context = None
+        self.comment_state_fallback_empty = False
         self.reserve_confirmed = False
         self.reserve_required = False
         self.last_error = None
@@ -3062,9 +3063,37 @@ return root ? root.getAttribute('data-params') : null;
             bro, context=self.comment_context
         )
         if state is None:
+            # For very large comment threads the bounded API snapshot is
+            # intentionally incomplete. If the rendered comment component is
+            # loaded and the current username is not present, allow the
+            # precheck to proceed; the post-submit rpid check is still
+            # mandatory and prevents false success.
+            try:
+                visible_text = str(comments.text or '')
+            except Exception:
+                visible_text = ''
+            try:
+                current_name = self.get_current_user_name(bro)
+            except Exception:
+                current_name = None
+            if (
+                current_name
+                and len(visible_text.strip()) >= 20
+                and not any(
+                    line.strip() == current_name
+                    for line in visible_text.splitlines()
+                )
+            ):
+                self.comment_state_fallback_empty = True
+                mylogger.warning(
+                    '评论分页不完整且当前用户名未出现在可见评论中，按未评论继续：%s',
+                    self.share_url or '',
+                )
+                return False
             return None
         own_comments = state.get('comments') or []
         if not own_comments:
+            self.comment_state_fallback_empty = True
             return False
         if expected_content is None:
             return True
@@ -3489,6 +3518,12 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
             if not context:
                 raise RuntimeError('评论状态无法确认：评论接口未加载')
             state = self.get_current_user_comments(bro, context=context)
+            if state is None and self.comment_state_fallback_empty:
+                mylogger.warning(
+                    '评论列表分页不完整，沿用可见评论预检查结果继续：%s',
+                    self.share_url or '',
+                )
+                state = {'known': True, 'comments': []}
             if state is None:
                 raise RuntimeError('评论状态无法确认：评论列表读取失败')
             expected_text = self.normalize_comment_text(comment_content)

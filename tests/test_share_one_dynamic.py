@@ -3050,6 +3050,22 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertEqual(content, '想当体验官')
 
+    def test_comment_unknown_pagination_can_use_visible_comments_if_absent(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        comments = Mock()
+        comments.text = '别人评论内容一，内容比较长一些\n另一个用户的评论内容也比较长\n'
+        share.wait_css = Mock(return_value=comments)
+        share.get_comment_context = Mock(return_value={'oid': '1', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value=None)
+        share.get_current_user_name = Mock(return_value='35549700')
+        share.get_visible_elements = Mock(return_value=[])
+
+        result = share.has_current_user_comment(Mock())
+
+        self.assertFalse(result)
+        self.assertTrue(share.comment_state_fallback_empty)
+
     def test_comment_precheck_requires_matching_required_phrase(self):
         share = DynamicShareBase()
         share.user_id = '35549700'

@@ -420,7 +420,6 @@ class DynamicShareBase(object):
                 if (
                     not participation.get('completed')
                     and self.reserve_confirmed
-                    and self.reserve_required
                     and any(marker in participation_message for marker in (
                         '官方抽奖页面加载失败',
                         '官方抽奖页面未加载完成',

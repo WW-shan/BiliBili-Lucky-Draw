@@ -348,6 +348,18 @@ class DynamicShareBase(object):
             if 'reserve' in self.required_actions:
                 self.click_reserve(bro, chains)
                 random_sleep()
+                # The dynamic reservation component is authoritative even
+                # when the separate result H5 is temporarily unreachable.
+                try:
+                    self.reserve_confirmed = (
+                        self.reserve_confirmed or self.is_reserved_on_page(bro)
+                    )
+                except Exception:
+                    mylogger.warning(
+                        '预约后页面状态读取失败，继续用 H5 复核：%s',
+                        lucky_dynamic_url,
+                        exc_info=True,
+                    )
             if 'comment' in self.required_actions:
                 effective_comment = self.comment_content_for_rule(
                     comment_content,

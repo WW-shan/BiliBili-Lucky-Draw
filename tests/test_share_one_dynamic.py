@@ -379,6 +379,38 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 0)
         self.assertIsNone(share.last_error)
 
+    def test_successful_reserve_click_survives_h5_network_failure(self):
+        share = DynamicShareBase()
+        share.wait_page_ready = Mock()
+        share.is_expired_dynamic = Mock(return_value=False)
+        share.ensure_publish_cookie = Mock()
+        share.click_reserve = Mock()
+        share.is_reserved_on_page = Mock(side_effect=[False, True])
+        share.is_already_forwarded = Mock(return_value=True)
+        share.verify_official_participation = Mock(return_value={
+            'completed': False,
+            'expired': False,
+            'message': '官方抽奖页面加载失败',
+        })
+
+        with patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                Mock(), Mock(), 'https://www.bilibili.com/opus/123',
+                'share', 'comment', lottery_kind='official',
+                lottery_rule={
+                    'official_business_type': 10,
+                    'official_business_id': '5905176',
+                },
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['reserve', 'forward'],
+            )
+
+        share.click_reserve.assert_called_once()
+        self.assertEqual(share.share_status, 0)
+        self.assertIsNone(share.last_error)
+
     def test_share_one_uses_required_comment_phrase(self):
         browser = Mock()
         chains = Mock()

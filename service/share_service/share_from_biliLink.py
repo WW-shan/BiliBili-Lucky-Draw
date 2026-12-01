@@ -71,13 +71,24 @@ class BiliLinkShare(object):
             return dict(value)
         if not value:
             return {}
+        text = str(value)
         try:
-            parsed = json.loads(str(value))
+            parsed = json.loads(text)
         except Exception:
             try:
-                parsed = ast.literal_eval(str(value))
+                parsed = ast.literal_eval(text)
             except Exception:
-                return {}
+                # See DynamicShareBase._coerce_rule_payload: old MySQL rows
+                # can contain real newlines inside a Python dict repr.
+                try:
+                    normalized = (
+                        text.replace('\r', '\\r')
+                        .replace('\n', '\\n')
+                        .replace('\t', '\\t')
+                    )
+                    parsed = ast.literal_eval(normalized)
+                except Exception:
+                    return {}
         return dict(parsed) if isinstance(parsed, dict) else {}
 
     def _release_browser(self, browser):

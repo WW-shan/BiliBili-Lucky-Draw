@@ -537,7 +537,19 @@ class DynamicShareBase(object):
             try:
                 parsed = ast.literal_eval(text)
             except Exception:
-                return {}
+                # MySQL treats `\n` in a string literal as a real newline.
+                # Legacy rows therefore contain unescaped line breaks inside
+                # the Python dict representation. Normalize them before the
+                # final parse so existing ready rules remain executable.
+                try:
+                    normalized = (
+                        text.replace('\r', '\\r')
+                        .replace('\n', '\\n')
+                        .replace('\t', '\\t')
+                    )
+                    parsed = ast.literal_eval(normalized)
+                except Exception:
+                    return {}
         return dict(parsed) if isinstance(parsed, dict) else {}
 
     @staticmethod

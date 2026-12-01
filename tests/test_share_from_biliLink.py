@@ -660,6 +660,17 @@ class BiliLinkShareTests(unittest.TestCase):
         service.scan_cache_dao.save_failure.assert_not_called()
         service.lottery_ready_dao.delete_by_url.assert_not_called()
 
+    def test_rule_payload_parses_mysql_unescaped_newlines(self):
+        raw = (
+            "{'text': '第一行\n第二行', "
+            "'official_business_type': 10, 'official_business_id': '5909856'}"
+        )
+
+        parsed = BiliLinkShare._parse_rule_payload(raw)
+
+        self.assertEqual(parsed['text'], '第一行\n第二行')
+        self.assertEqual(parsed['official_business_id'], '5909856')
+
     def test_unknown_h5_state_is_reverified_in_clean_session(self):
         self.assertTrue(BiliLinkShare._is_official_h5_transient_failure(
             '官方抽奖未确认参与：官方抽奖状态未确认'

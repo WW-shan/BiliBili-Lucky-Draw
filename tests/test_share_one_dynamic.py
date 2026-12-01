@@ -2382,6 +2382,18 @@ class ShareOneDynamicTests(unittest.TestCase):
             ['comment', 'forward'],
         )
 
+    def test_rule_payload_parses_mysql_unescaped_newlines(self):
+        raw = (
+            "{'text': '第一行\n第二行', "
+            "'official_business_type': 10, 'official_reserved': True}"
+        )
+
+        parsed = DynamicShareBase._coerce_rule_payload(raw)
+
+        self.assertEqual(parsed['text'], '第一行\n第二行')
+        self.assertTrue(parsed['official_reserved'])
+        self.assertEqual(parsed['official_business_type'], 10)
+
     def test_official_participation_accepts_h5_success_state(self):
         browser = Mock()
         browser.find_element.return_value = Mock(

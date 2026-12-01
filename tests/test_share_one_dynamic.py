@@ -1149,6 +1149,16 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(result['confirmed'])
         self.assertEqual(result['reason'], 'requires_video_comment')
 
+    def test_text_giveaway_with_cape_prize_is_confirmed(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '【互动抽奖】评论区答对这件神器是海韵什么产品，随机抽三件 ✨秋冬海韵限定Watty斗篷✨给大家。'},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(result['required_actions'], ['comment'])
+
     def test_product_giveaway_with_nonstandard_short_action_is_confirmed(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '点👈，关+转就可以了\n送的是主播准备用来收藏的海斗大赛zynooQ65键盘'},

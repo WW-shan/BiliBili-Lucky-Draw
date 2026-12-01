@@ -689,6 +689,7 @@ class DynamicShareBase(object):
                 word in str(text or '')
                 for word in (
                     '活动已结束', '抽奖已结束', '已开奖', '已结束',
+                    '活动已经下线', '活动已下线',
                 )
             )
 

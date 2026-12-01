@@ -2394,6 +2394,27 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(parsed['official_reserved'])
         self.assertEqual(parsed['official_business_type'], 10)
 
+    def test_official_participation_marks_offline_activity_expired(self):
+        browser = Mock()
+        body = Mock(text='开奖倒计时\n活动已经下线')
+        browser.find_element.return_value = body
+        button = Mock()
+        button.text = '一键预约抽奖'
+        button.get_attribute.return_value = 'reserve-btn v-btn v-btn--primary'
+        browser.find_elements.return_value = [button]
+        share = DynamicShareBase()
+        share.wait_css = Mock(return_value=Mock())
+
+        with patch(
+            'service.share_service.share_one_dynamic.time.sleep'
+        ):
+            result = share.verify_official_participation(
+                browser, business_type=10, business_id='5909856'
+            )
+
+        self.assertFalse(result['completed'])
+        self.assertTrue(result['expired'])
+
     def test_official_participation_accepts_h5_success_state(self):
         browser = Mock()
         browser.find_element.return_value = Mock(

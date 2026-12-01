@@ -77,6 +77,13 @@ discovery_interval_hours = max(
     1,
     int(os.getenv("DISCOVERY_INTERVAL_HOURS", str(schedule_interval_hours))),
 )
+discovery_interval_minutes = max(
+    1,
+    int(os.getenv(
+        "DISCOVERY_INTERVAL_MINUTES",
+        str(discovery_interval_hours * 60),
+    )),
+)
 action_interval_minutes = max(1, int(os.getenv("ACTION_INTERVAL_MINUTES", "5")))
 verification_cooldown_minutes = max(
     1,

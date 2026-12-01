@@ -42,7 +42,12 @@ def _discovery_due():
     """Run discovery on its own interval, even with pending work."""
     global _last_discovery_monotonic
     now = time.monotonic()
-    interval = max(1, int(globals.discovery_interval_hours)) * 3600
+    interval_minutes = getattr(
+        globals,
+        'discovery_interval_minutes',
+        max(1, int(globals.discovery_interval_hours)) * 60,
+    )
+    interval = max(1, int(interval_minutes)) * 60
     if (
         _last_discovery_monotonic is None
         or now - _last_discovery_monotonic >= interval

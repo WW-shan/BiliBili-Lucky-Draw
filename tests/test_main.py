@@ -138,6 +138,28 @@ class MainWorkflowTests(unittest.TestCase):
 
         self.assertEqual(scanner.return_value.init_search.call_count, 2)
 
+    def test_discovery_uses_minute_interval_for_timely_catalog_pickup(self):
+        now = [1000.0]
+        with patch.object(
+            main,
+            'get_queue_counts',
+            return_value={'ready': 0, 'pending': 0, 'blocked': 0},
+        ), patch.object(main, 'time') as clock, patch.object(
+            globals, 'discovery_interval_hours', 1
+        ), patch.object(
+            globals, 'discovery_interval_minutes', 10, create=True
+        ), patch('main.SearchDynamicByUps') as scanner:
+            clock.monotonic.side_effect = lambda: now[0]
+            scanner.return_value.init_search.return_value = None
+
+            self.assertTrue(main.run_pipeline_iteration())
+            now[0] += 599
+            self.assertFalse(main.run_pipeline_iteration())
+            now[0] += 1
+            self.assertTrue(main.run_pipeline_iteration())
+
+        self.assertEqual(scanner.return_value.init_search.call_count, 2)
+
     def test_pipeline_reports_no_progress_when_only_cooling_rows_remain(self):
         counts = iter([
             {'ready': 0, 'pending': 5},

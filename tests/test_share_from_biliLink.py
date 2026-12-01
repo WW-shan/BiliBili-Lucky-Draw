@@ -660,6 +660,11 @@ class BiliLinkShareTests(unittest.TestCase):
         service.scan_cache_dao.save_failure.assert_not_called()
         service.lottery_ready_dao.delete_by_url.assert_not_called()
 
+    def test_unknown_h5_state_is_reverified_in_clean_session(self):
+        self.assertTrue(BiliLinkShare._is_official_h5_transient_failure(
+            '官方抽奖未确认参与：官方抽奖状态未确认'
+        ))
+
     def test_clean_session_reverification_never_closes_caller_owned_browser(self):
         service = self.build_service()
         original_browser = service.bro

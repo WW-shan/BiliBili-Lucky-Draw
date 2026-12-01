@@ -53,6 +53,7 @@ class BiliLinkShare(object):
             and any(marker in text for marker in (
                 '官方抽奖页面加载失败',
                 '官方抽奖页面未加载完成',
+                '官方抽奖状态未确认',
             ))
         )
 

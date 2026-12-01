@@ -87,10 +87,17 @@ def online_driver(proxy_url=None):
     if proxy_url:
         chrome_options.add_argument('--proxy-server=' + str(proxy_url))
     chrome_options.set_capability('goog:loggingPrefs', {'performance': 'ALL'})
-    driver = webdriver.Remote(
-        command_executor=globals.selenium_url,
-        options=chrome_options
-    )
+    try:
+        driver = webdriver.Remote(
+            command_executor=globals.selenium_url,
+            options=chrome_options
+        )
+    except Exception:
+        # Selenium reserves the single node slot while a session request is
+        # pending. A timed-out request can leave that slot stuck, causing every
+        # following browser task to fail until the whole grid is restarted.
+        cleanup_stale_selenium_sessions()
+        raise
     try:
         driver.set_page_load_timeout(globals.selenium_page_load_timeout)
         driver.set_script_timeout(globals.selenium_script_timeout)

@@ -126,6 +126,8 @@ class MainWorkflowTests(unittest.TestCase):
             return_value={'ready': 0, 'pending': 0, 'blocked': 1},
         ), patch.object(main, 'time') as clock, patch.object(
             globals, 'discovery_interval_hours', 1
+        ), patch.object(
+            globals, 'discovery_interval_minutes', 60, create=True
         ), patch('main.SearchDynamicByUps') as scanner:
             clock.monotonic.side_effect = lambda: now[0]
             scanner.return_value.init_search.return_value = None

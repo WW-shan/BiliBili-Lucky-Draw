@@ -88,6 +88,20 @@ class WebDriverOptionsTests(unittest.TestCase):
         self.assertEqual(request.get_method(), 'DELETE')
         self.assertTrue(request.full_url.endswith('/session/stale-session'))
 
+    @patch('utils.webdriver_util.cleanup_stale_selenium_sessions')
+    @patch('utils.webdriver_util.webdriver.Remote')
+    def test_online_driver_cleans_stale_slot_when_session_creation_fails(
+        self, remote, cleanup
+    ):
+        remote.side_effect = RuntimeError(
+            'Could not start a new session. New session request timed out'
+        )
+
+        with self.assertRaises(RuntimeError):
+            online_driver()
+
+        cleanup.assert_called_once_with()
+
     @patch('utils.webdriver_util.webdriver.Remote')
     def test_online_driver_cleans_up_when_timeout_configuration_fails(self, remote):
         driver = Mock()

@@ -58,6 +58,14 @@ class BiliLinkShare(object):
         )
 
     @staticmethod
+    def _is_non_retryable_action_failure(error):
+        text = str(error or '')
+        return any(marker in text for marker in (
+            'code=22002', '因对方隐私设置', '你还不能关注',
+            '黑名单用户无法关注', '用户不存在', '源动态禁止转发',
+        ))
+
+    @staticmethod
     def _official_business_from_rule(data):
         rule = BiliLinkShare._parse_rule_payload(data.get('lottery_rule'))
         return (
@@ -223,6 +231,20 @@ class BiliLinkShare(object):
                     original_texts=self._rule_texts(data),
                 )
                 if dyn.last_error:
+                    if self._is_non_retryable_action_failure(dyn.last_error):
+                        mylogger.info(
+                            '活动因账号关系或源设置无法参与，排除并停止重试：%s',
+                            lucky_dynamic_url,
+                        )
+                        self.draw_dynamic_dao.update_sharedUrl(
+                            url=lucky_dynamic_url, status='4'
+                        )
+                        self.lottery_ready_dao.delete_by_url(lucky_dynamic_url)
+                        self.scan_cache_dao.save_success(
+                            'lottery', lucky_dynamic_url,
+                            data.get('source') or '', data.get('note') or '', 0,
+                        )
+                        continue
                     evidence = dyn.get_risk_control_evidence(dyn.last_error)
                     if evidence:
                         raise BilibiliVerificationRequired(

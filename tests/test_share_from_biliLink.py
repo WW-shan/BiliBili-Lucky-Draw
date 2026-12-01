@@ -671,6 +671,14 @@ class BiliLinkShareTests(unittest.TestCase):
         self.assertEqual(parsed['text'], '第一行\n第二行')
         self.assertEqual(parsed['official_business_id'], '5909856')
 
+    def test_privacy_blocked_follow_is_non_retryable(self):
+        self.assertTrue(BiliLinkShare._is_non_retryable_action_failure(
+            '关注接口失败：code=22002，message=因对方隐私设置，你还不能关注'
+        ))
+        self.assertFalse(BiliLinkShare._is_non_retryable_action_failure(
+            '关注接口失败：code=-9999，message=服务系统错误'
+        ))
+
     def test_unknown_h5_state_is_reverified_in_clean_session(self):
         self.assertTrue(BiliLinkShare._is_official_h5_transient_failure(
             '官方抽奖未确认参与：官方抽奖状态未确认'

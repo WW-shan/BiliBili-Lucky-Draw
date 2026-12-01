@@ -403,6 +403,36 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(reserve_total, 113)
         self.assertEqual(csrf, 'csrf-token')
 
+    def test_official_reserve_rule_detects_page_state_even_without_action(self):
+        share = DynamicShareBase()
+        share.wait_page_ready = Mock()
+        share.is_expired_dynamic = Mock(return_value=False)
+        share.ensure_publish_cookie = Mock()
+        share.is_reserved_on_page = Mock(return_value=True)
+        share.is_already_forwarded = Mock(return_value=True)
+        share.verify_official_participation = Mock(return_value={
+            'completed': False,
+            'expired': False,
+            'message': '官方抽奖页面加载失败',
+        })
+
+        with patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                Mock(), Mock(), 'https://www.bilibili.com/opus/123',
+                'share', 'comment', lottery_kind='official',
+                lottery_rule={
+                    'official_business_type': 10,
+                    'official_business_id': '5909856',
+                },
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['forward'],
+            )
+
+        self.assertEqual(share.share_status, 0)
+        self.assertIsNone(share.last_error)
+
     def test_reserve_api_is_preferred_over_click_and_h5(self):
         share = DynamicShareBase()
         share.wait_page_ready = Mock()

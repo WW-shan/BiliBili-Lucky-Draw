@@ -271,7 +271,11 @@ class DynamicShareBase(object):
             has_saved_rule = saved_rule_text not in ('', '{}', 'None', 'null')
             saved_rule = self._coerce_rule_payload(lottery_rule)
             self.reserve_confirmed = bool(saved_rule.get('official_reserved'))
-            self.reserve_required = 'reserve' in self.required_actions
+            self.reserve_required = (
+                'reserve' in self.required_actions
+                or str(saved_rule.get('official_business_type') or '') == '10'
+                or bool(saved_rule.get('official_reserve_id'))
+            )
             if str(saved_rule.get('official_business_type') or '') == '10':
                 self.reserve_id = str(
                     saved_rule.get('official_reserve_id')
@@ -359,7 +363,7 @@ class DynamicShareBase(object):
             if 'favorite' in self.required_actions:
                 self.click_favorite(bro, chains)
                 random_sleep()
-            if 'reserve' in self.required_actions:
+            if self.reserve_required:
                 if not self.reserve_confirmed and self.reserve_id:
                     try:
                         self.reserve_confirmed = self.reserve_by_api(

@@ -21,6 +21,24 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         self.assertNotIn('糯米是个背包', SearchDynamicByUps.DYNAMIC_SOURCES)
         self.assertNotIn('糯米是个背包', SearchDynamicByUps.SOURCE_SPECS)
 
+    def test_curated_sources_are_registered_with_their_source_modes(self):
+        self.assertEqual(
+            SearchDynamicByUps.SOURCE_SPECS['哔哩抽奖小助理']['mode'],
+            'latest_video',
+        )
+        self.assertEqual(
+            SearchDynamicByUps.SOURCE_SPECS['番茄薯条喵']['mode'],
+            'latest_articles',
+        )
+        self.assertEqual(
+            SearchDynamicByUps.SOURCE_SPECS['互动抽奖娘']['mode'],
+            'latest_articles',
+        )
+        self.assertEqual(
+            SearchDynamicByUps.DYNAMIC_SOURCES['番茄薯条喵'],
+            'https://space.bilibili.com/3546836235193146/dynamic',
+        )
+
     def test_select_readlists_keeps_newest_normal_and_official_family(self):
         rows = [
             {'id': '1', 'name': '抽奖合集②', 'articles_count': 500, 'update_time': 200},
@@ -119,6 +137,69 @@ class SearchDynamicRegressionTests(unittest.TestCase):
             ['https://www.bilibili.com/opus/1271215276335038485'],
             'https://space.bilibili.com/126038161/dynamic',
             'J君名',
+        )
+
+    def test_latest_article_source_scans_recent_articles_only(self):
+        now = datetime.now()
+        scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)
+        scanner.count = 0
+        scanner.search_note = ''
+        scanner.scan_cache_skip_count = 0
+        scanner.scan_cache_retry_skip_count = 0
+        scanner.scan_cache_dao = Mock()
+        scanner.scan_cache_dao.has_success.return_value = False
+        scanner.scan_cache_dao.has_recent_failure.return_value = False
+        scanner.fetch_json = Mock(return_value={
+            'code': 0,
+            'data': {'articles': [
+                {'id': 7001, 'publish_time': int((now - timedelta(days=1)).timestamp())},
+                {'id': 7002, 'publish_time': int((now - timedelta(days=8)).timestamp())},
+            ]},
+        })
+        scanner.extract_links_from_detail_page = Mock(return_value=[
+            'https://www.bilibili.com/opus/1271215276335038485'
+        ])
+        scanner.dynLinks_to_db = Mock()
+
+        browser = Mock()
+        scanner.search_latest_articles_source(
+            browser, SearchDynamicByUps.SOURCE_SPECS['番茄薯条喵'], '番茄薯条喵'
+        )
+
+        scanner.extract_links_from_detail_page.assert_called_once_with(
+            browser, 'https://www.bilibili.com/read/cv7001'
+        )
+        scanner.scan_cache_dao.save_success.assert_called_once()
+        scanner.dynLinks_to_db.assert_called_once_with(
+            ['https://www.bilibili.com/opus/1271215276335038485'],
+            'https://space.bilibili.com/3546836235193146/dynamic',
+            '番茄薯条喵',
+        )
+
+    def test_latest_video_source_extracts_dynamic_links_from_description(self):
+        scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)
+        scanner.count = 0
+        scanner.search_note = ''
+        scanner.fetch_json = Mock(side_effect=[
+            {'code': 0, 'data': {'list': {'vlist': [{'bvid': 'BV1demo'}]}}},
+            {'code': 0, 'data': {'desc': (
+                '本期活动：https://t.bilibili.com/1271215276335038485 '
+                '备用：https://www.bilibili.com/opus/1271215276335038486'
+            )}},
+        ])
+        scanner.dynLinks_to_db = Mock()
+
+        scanner.search_latest_video_source(
+            Mock(), SearchDynamicByUps.SOURCE_SPECS['哔哩抽奖小助理'], '哔哩抽奖小助理'
+        )
+
+        scanner.dynLinks_to_db.assert_called_once_with(
+            [
+                'https://www.bilibili.com/opus/1271215276335038485',
+                'https://www.bilibili.com/opus/1271215276335038486',
+            ],
+            'https://space.bilibili.com/885439/video',
+            '哔哩抽奖小助理',
         )
 
     def test_select_recent_articles_covers_all_articles_from_last_seven_days(self):

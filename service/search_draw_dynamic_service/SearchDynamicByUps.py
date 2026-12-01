@@ -53,6 +53,9 @@ class SearchDynamicByUps(object):
         '你的工具人老公': 'https://space.bilibili.com/100680137/dynamic',
         '_大锦鲤_': 'https://space.bilibili.com/226257459/dynamic',
         'J君名': 'https://space.bilibili.com/126038161/dynamic',
+        '哔哩抽奖小助理': 'https://space.bilibili.com/885439/video',
+        '番茄薯条喵': 'https://space.bilibili.com/3546836235193146/dynamic',
+        '互动抽奖娘': 'https://space.bilibili.com/3546776042736296/dynamic',
         '抽奖工具人转发池': 'https://space.bilibili.com/280604312/dynamic',
     }
     FORWARD_POOL_SOURCES = frozenset({'抽奖工具人转发池'})
@@ -74,6 +77,21 @@ class SearchDynamicByUps(object):
             'mode': 'readlists',
             'readlist_names': ('抽奖',),
             'article_limit': 1,
+        },
+        '哔哩抽奖小助理': {
+            'mid': '885439',
+            'mode': 'latest_video',
+            'video_limit': 1,
+        },
+        '番茄薯条喵': {
+            'mid': '3546836235193146',
+            'mode': 'latest_articles',
+            'article_limit': 2,
+        },
+        '互动抽奖娘': {
+            'mid': '3546776042736296',
+            'mode': 'latest_articles',
+            'article_limit': 2,
         },
         '抽奖工具人转发池': {
             'mid': '280604312',
@@ -98,6 +116,11 @@ class SearchDynamicByUps(object):
     )
     FEED_API_RETRY_ATTEMPTS = 3
     FEED_API_RETRY_BASE_SECONDS = 4
+    SPACE_VIDEO_API = (
+        'https://api.bilibili.com/x/space/arc/search'
+        '?mid=%s&pn=1&ps=2&order=pubdate'
+    )
+    VIDEO_DETAIL_API = 'https://api.bilibili.com/x/web-interface/view?bvid=%s'
     TOBILI_CATALOG_API = 'https://tobili.4wdo.cn/public/v1/catalog'
     TOBILI_CATALOG_SOURCE = 'https://tobili.4wdo.cn/public/'
     TOBILI_CATALOG_NOTE = 'toBili公开目录'
@@ -668,6 +691,88 @@ class SearchDynamicByUps(object):
             return False
         return True
 
+    def search_latest_video_source(self, browser, spec, note):
+        """Scan the latest video description for linked lottery dynamics."""
+        mid = str(spec['mid'])
+        base_url = 'https://space.bilibili.com/%s/video' % mid
+        payload = self.fetch_json(browser, self.SPACE_VIDEO_API % mid)
+        if payload.get('code') != 0:
+            self.raise_for_risk_control_code(
+                payload.get('code'), 'space video list'
+            )
+            raise RuntimeError(
+                '空间最新视频接口异常 %s：code=%s'
+                % (note, payload.get('code'))
+            )
+        videos = (((payload.get('data') or {}).get('list') or {}).get('vlist') or [])
+        videos = [item for item in videos if isinstance(item, dict) and item.get('bvid')]
+        limit = max(1, int(spec.get('video_limit', 1)))
+        links = []
+        for video in videos[:limit]:
+            bvid = str(video.get('bvid'))
+            detail = self.fetch_json(browser, self.VIDEO_DETAIL_API % bvid)
+            if detail.get('code') != 0:
+                self.raise_for_risk_control_code(
+                    detail.get('code'), 'video detail'
+                )
+                mylogger.warning(
+                    '视频详情接口异常 %s/%s：code=%s',
+                    note, bvid, detail.get('code')
+                )
+                continue
+            desc = str((detail.get('data') or {}).get('desc') or '')
+            for dynamic_id in re.findall(
+                r'(?:https?://)?(?:t\.bilibili\.com|(?:www\.)?bilibili\.com/opus)/(\d{18,19})',
+                desc,
+            ):
+                self.append_unique_link(
+                    links, 'https://www.bilibili.com/opus/' + dynamic_id
+                )
+        self.dynLinks_to_db(links, base_url, note)
+
+    def search_latest_articles_source(self, browser, spec, note):
+        """Scan recent articles from a single article/opus source."""
+        mid = str(spec['mid'])
+        base_url = 'https://space.bilibili.com/%s/dynamic' % mid
+        payload = self.fetch_json(browser, self.SPACE_ARTICLE_API % mid)
+        if payload.get('code') != 0:
+            self.raise_for_risk_control_code(
+                payload.get('code'), 'space article list'
+            )
+            raise RuntimeError(
+                '空间最新文章接口异常 %s：code=%s'
+                % (note, payload.get('code'))
+            )
+        articles = (payload.get('data') or {}).get('articles') or []
+        recent = self.select_recent_articles(articles, days=7)
+        selected = self.select_latest_articles(
+            recent, limit=max(1, int(spec.get('article_limit', 2)))
+        )
+        links = []
+        scanned_articles = set()
+        for article in selected:
+            article_id = str(article.get('id') or '')
+            if not article_id.isdigit() or article_id in scanned_articles:
+                continue
+            scanned_articles.add(article_id)
+            article_url = 'https://www.bilibili.com/read/cv%s' % article_id
+            if not self.should_scan_article(article_url):
+                continue
+            article_links = self.extract_links_from_detail_page(browser, article_url)
+            if article_links is None:
+                self.scan_cache_dao.save_failure(
+                    'article', article_url, base_url, note, '文章加载失败'
+                )
+                continue
+            self.scan_cache_dao.save_success(
+                'article', article_url, base_url, note, len(article_links)
+            )
+            links.extend(article_links)
+        unique_links = []
+        for link in links:
+            self.append_unique_link(unique_links, link)
+        self.dynLinks_to_db(unique_links, base_url, note)
+
     def search_readlist_source(self, browser, spec, note):
         mid = str(spec['mid'])
         base_url = 'https://space.bilibili.com/%s/dynamic' % mid
@@ -1030,6 +1135,10 @@ class SearchDynamicByUps(object):
             spec = self.SOURCE_SPECS.get(note)
             if spec and spec.get('mode') in ('readlists', 'year_readlist'):
                 self.search_readlist_source(browser, spec, note)
+            elif spec and spec.get('mode') == 'latest_video':
+                self.search_latest_video_source(browser, spec, note)
+            elif spec and spec.get('mode') == 'latest_articles':
+                self.search_latest_articles_source(browser, spec, note)
             elif spec and spec.get('mode') == 'forward_feed':
                 self.search_dynamic_links_by_up(
                     browser, base_url, note, open_space_page=False

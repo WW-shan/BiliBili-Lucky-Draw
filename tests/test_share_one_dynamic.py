@@ -379,6 +379,68 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 0)
         self.assertIsNone(share.last_error)
 
+    def test_reserve_by_api_confirms_success(self):
+        browser = Mock()
+        browser.get_cookies.return_value = [
+            {'name': 'bili_jct', 'value': 'csrf-token'}
+        ]
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'data': {'final_btn_status': 2, 'toast': '预约成功'},
+        }
+
+        result = DynamicShareBase().reserve_by_api(
+            browser, '5909856', '1276053702974636038', 113
+        )
+
+        self.assertTrue(result)
+        script, reserve_id, dynamic_id, reserve_total, csrf = (
+            browser.execute_async_script.call_args.args
+        )
+        self.assertIn('/x/dynamic/feed/reserve/click', script)
+        self.assertEqual(reserve_id, '5909856')
+        self.assertEqual(dynamic_id, '1276053702974636038')
+        self.assertEqual(reserve_total, 113)
+        self.assertEqual(csrf, 'csrf-token')
+
+    def test_reserve_api_is_preferred_over_click_and_h5(self):
+        share = DynamicShareBase()
+        share.wait_page_ready = Mock()
+        share.is_expired_dynamic = Mock(return_value=False)
+        share.ensure_publish_cookie = Mock()
+        share.reserve_by_api = Mock(return_value=True)
+        share.click_reserve = Mock()
+        share.is_already_forwarded = Mock(return_value=True)
+        share.verify_official_participation = Mock(return_value={
+            'completed': False,
+            'expired': False,
+            'message': '官方抽奖页面加载失败',
+        })
+
+        browser = Mock()
+        with patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                browser, Mock(), 'https://www.bilibili.com/opus/1276053702974636038',
+                'share', 'comment', lottery_kind='official',
+                lottery_rule={
+                    'official_business_type': 10,
+                    'official_business_id': '5909856',
+                    'official_reserve_id': '5909856',
+                    'official_reserve_total': 113,
+                },
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['reserve', 'forward'],
+            )
+
+        share.reserve_by_api.assert_called_once_with(
+            browser, '5909856', '1276053702974636038', 113
+        )
+        share.click_reserve.assert_not_called()
+        self.assertEqual(share.share_status, 0)
+        self.assertIsNone(share.last_error)
+
     def test_reserved_component_survives_h5_failure_without_explicit_reserve_action(self):
         share = DynamicShareBase()
         share.wait_page_ready = Mock()
@@ -418,6 +480,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         share.ensure_publish_cookie = Mock()
         share.click_reserve = Mock()
         share.is_reserved_on_page = Mock(side_effect=[False, True])
+        share.reserve_by_api = Mock(return_value=False)
         share.is_already_forwarded = Mock(return_value=True)
         share.verify_official_participation = Mock(return_value={
             'completed': False,
@@ -878,6 +941,9 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertTrue(result['confirmed'])
         self.assertEqual(result['lottery_id'], '777')
+        self.assertEqual(
+            result['lottery_rule']['official_reserve_id'], '987654321'
+        )
         self.assertIn(
             'web-dynamic/v1/detail',
             browser.execute_async_script.call_args_list[0].args[1],

@@ -180,6 +180,8 @@ class DynamicShareBase(object):
         self.comment_state_fallback_empty = False
         self.reserve_confirmed = False
         self.reserve_required = False
+        self.reserve_id = ''
+        self.reserve_total = 0
         self.last_error = None
         self.last_api_reason = None
         self.last_api_message = ''
@@ -270,6 +272,18 @@ class DynamicShareBase(object):
             saved_rule = self._coerce_rule_payload(lottery_rule)
             self.reserve_confirmed = bool(saved_rule.get('official_reserved'))
             self.reserve_required = 'reserve' in self.required_actions
+            if str(saved_rule.get('official_business_type') or '') == '10':
+                self.reserve_id = str(
+                    saved_rule.get('official_reserve_id')
+                    or saved_rule.get('official_business_id')
+                    or ''
+                )
+                try:
+                    self.reserve_total = int(
+                        saved_rule.get('official_reserve_total') or 0
+                    )
+                except (TypeError, ValueError):
+                    self.reserve_total = 0
             if self.reserve_confirmed and self.reserve_required:
                 self.required_actions = [
                     action for action in self.required_actions
@@ -346,7 +360,22 @@ class DynamicShareBase(object):
                 self.click_favorite(bro, chains)
                 random_sleep()
             if 'reserve' in self.required_actions:
-                self.click_reserve(bro, chains)
+                if not self.reserve_confirmed and self.reserve_id:
+                    try:
+                        self.reserve_confirmed = self.reserve_by_api(
+                            bro,
+                            self.reserve_id,
+                            dynamic_match.group(1) if dynamic_match else '',
+                            self.reserve_total,
+                        )
+                    except Exception:
+                        mylogger.warning(
+                            '预约接口提交失败，回退页面预约：%s',
+                            lucky_dynamic_url,
+                            exc_info=True,
+                        )
+                if not self.reserve_confirmed:
+                    self.click_reserve(bro, chains)
                 random_sleep()
                 # The dynamic reservation component is authoritative even
                 # when the separate result H5 is temporarily unreachable.
@@ -1635,9 +1664,10 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         return None
 
     @classmethod
-    def _reserve_component_done(cls, item):
+    def _reserve_component(cls, item):
+        """Return the reserve component from a dynamic detail item."""
         if not isinstance(item, dict):
-            return False
+            return {}
         modules = item.get('modules') or {}
         if isinstance(modules, list):
             module_dynamic = {}
@@ -1648,6 +1678,11 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         else:
             module_dynamic = modules.get('module_dynamic') or {}
         reserve = (module_dynamic.get('additional') or {}).get('reserve') or {}
+        return reserve if isinstance(reserve, dict) else {}
+
+    @classmethod
+    def _reserve_component_done(cls, item):
+        reserve = cls._reserve_component(item)
         button = reserve.get('button') or {}
         check = button.get('check') or {}
         text = str(check.get('text') or '').strip()
@@ -2082,10 +2117,15 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                             if 'forward' not in required_actions:
                                 required_actions.append('forward')
                         official_rule = dict(classification) if isinstance(classification, dict) else {}
+                        reserve_component = self._reserve_component(item)
                         official_rule.update({
                             'required_actions': required_actions,
                             'official_business_type': candidate_type,
                             'official_business_id': str(candidate_id),
+                            'official_reserve_id': str(reserve_component.get('rid') or ''),
+                            'official_reserve_total': int(
+                                reserve_component.get('reserve_total') or 0
+                            ),
                             'official_followed': result.get('followed'),
                             'official_reposted': result.get('reposted'),
                             'official_participated': result.get('participated'),
@@ -3498,6 +3538,66 @@ fetch('https://api.bilibili.com/x/relation?fid=' + encodeURIComponent(fid), {cre
         ):
             return True
         return False
+
+    def reserve_by_api(self, bro, reserve_id, dynamic_id, reserve_total=0):
+        """Submit a reservation through the dynamic reservation endpoint."""
+        reserve_id = str(reserve_id or '').strip()
+        dynamic_id = str(dynamic_id or '').strip()
+        if not reserve_id.isdigit() or not dynamic_id.isdigit():
+            raise Exception('预约接口缺少有效参数')
+        csrf = next(
+            (
+                cookie.get('value')
+                for cookie in bro.get_cookies()
+                if cookie.get('name') == 'bili_jct' and cookie.get('value')
+            ),
+            None,
+        )
+        if not csrf:
+            raise Exception('缺少 bili_jct Cookie，无法执行预约')
+        result = bro.execute_async_script("""
+const reserveId = arguments[0];
+const dynamicId = arguments[1];
+const reserveTotal = arguments[2];
+const csrf = arguments[3];
+const done = arguments[4];
+const url = 'https://api.bilibili.com/x/dynamic/feed/reserve/click?csrf=' + encodeURIComponent(csrf);
+let timer = setTimeout(() => done({code: -1, message: 'timeout'}), 10000);
+fetch(url, {
+  method: 'POST',
+  credentials: 'include',
+  headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({
+    reserve_id: Number(reserveId),
+    cur_btn_status: 1,
+    dynamic_id_str: dynamicId,
+    reserve_total: Number(reserveTotal),
+    spmid: '333.1369.0.0',
+  }),
+}).then(response => response.json())
+  .then(data => { clearTimeout(timer); done(data); })
+  .catch(error => { clearTimeout(timer); done({code: -1, message: String(error)}); });
+""", reserve_id, dynamic_id, reserve_total, csrf)
+        if not isinstance(result, dict):
+            raise Exception('预约接口返回格式异常')
+        if result.get('code') == 7604003:
+            return True
+        if result.get('code') != 0:
+            raise Exception(
+                '预约接口失败：code=%s，message=%s'
+                % (result.get('code'), result.get('message') or '未知')
+            )
+        data = result.get('data') or {}
+        final_status = int(data.get('final_btn_status') or 0)
+        toast = str(data.get('toast') or '')
+        if final_status == 2 or any(
+            marker in toast for marker in ('预约成功', '已参与', '已预约')
+        ):
+            return True
+        raise Exception(
+            '预约接口状态未确认：status=%s，toast=%s'
+            % (final_status, toast or '空')
+        )
 
     def click_reserve(self, bro, chains):
         """

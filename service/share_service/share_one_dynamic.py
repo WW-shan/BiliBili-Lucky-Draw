@@ -1,6 +1,8 @@
 import ast
 import calendar
+import hashlib
 import json
+import requests
 import re
 import time
 from datetime import date
@@ -140,6 +142,7 @@ class DynamicShareBase(object):
                 type: item.type || '',
                 orig_id: String(original.id_str || original.id || ''),
                 orig_type: original.type || '',
+                pub_ts: String((modules.module_author || {}).pub_ts || ''),
                 text: textFromDynamic(modules.module_dynamic || {}),
                 orig_text: textFromDynamic(originalModules.module_dynamic || {}),
               };
@@ -151,6 +154,32 @@ class DynamicShareBase(object):
               has_more: Boolean(data.has_more),
               offset: String(data.offset || ''),
             });
+          })
+          .catch(error => {
+            clearTimeout(timer);
+            done({error: String(error)});
+          });
+    '''
+
+    FORWARD_LIST_API = (
+        'https://api.bilibili.com/x/polymer/web-dynamic/v1/detail/forward'
+    )
+    FORWARD_LIST_SCRIPT = r'''
+        const endpoint = arguments[0];
+        const done = arguments[1];
+        const timer = setTimeout(() => done({timeout: true}), 15000);
+        fetch(endpoint, {credentials: 'include'})
+          .then(async response => {
+            const raw = await response.text();
+            let payload;
+            try { payload = JSON.parse(raw); }
+            catch (error) {
+              clearTimeout(timer);
+              done({invalid_json: true, status: response.status, raw: raw.slice(0, 200)});
+              return;
+            }
+            clearTimeout(timer);
+            done(payload);
           })
           .catch(error => {
             clearTimeout(timer);
@@ -178,6 +207,9 @@ class DynamicShareBase(object):
         self.current_user_name = None
         self.comment_context = None
         self.comment_state_fallback_empty = False
+        self.forward_reference_ids = []
+        self.target_publish_ts = None
+        self._readonly_http_session = None
         self.reserve_confirmed = False
         self.reserve_required = False
         self.reserve_id = ''
@@ -263,6 +295,7 @@ class DynamicShareBase(object):
             bro.get(lucky_dynamic_url)
             self.wait_page_ready(bro)
             self.comment_context = None
+            self.comment_state_fallback_empty = False
             self.share_url = lucky_dynamic_url
             try:
                 self.original_dynamic_text = self.get_dynamic_text(bro)
@@ -395,13 +428,17 @@ class DynamicShareBase(object):
                         exc_info=True,
                     )
             if 'comment' in self.required_actions:
-                effective_comment = self.comment_content_for_rule(
-                    comment_content,
+                required_comment = self.required_comment_phrase(
                     lottery_rule=lottery_rule,
                     original_texts=self.original_texts or self.original_dynamic_text,
                 )
+                effective_comment = required_comment or str(comment_content or '')
+                # Only compare exact text when the rule demands a specific
+                # phrase. For generic comment rules, any existing comment by
+                # this account completes the action and must not be followed
+                # by another random comment on retry.
                 existing_comment = self.has_current_user_comment(
-                    bro, expected_content=effective_comment
+                    bro, expected_content=required_comment or None
                 )
                 if existing_comment is None:
                     # Treat an unreadable comment list as unknown, never as
@@ -413,6 +450,7 @@ class DynamicShareBase(object):
                     self.commit_comment(bro, chains, effective_comment)
                 random_sleep()
             if 'forward' in self.required_actions:
+                self.forward_reference_ids = self.get_forward_reference_ids(bro)
                 already_forwarded = self.is_already_forwarded(
                     bro, lucky_dynamic_url,
                     self.original_texts or getattr(self, 'original_dynamic_text', ''),
@@ -575,8 +613,8 @@ class DynamicShareBase(object):
         return bool(video_comment and external_action)
 
     @classmethod
-    def comment_content_for_rule(cls, comment_content, lottery_rule=None, original_texts=None):
-        """Prefer a quoted comment phrase required by the giveaway rule."""
+    def required_comment_phrase(cls, lottery_rule=None, original_texts=None):
+        """Return a comment phrase explicitly required by the giveaway rule."""
         rule = cls._coerce_rule_payload(lottery_rule)
         texts = []
         if rule.get('text'):
@@ -589,6 +627,9 @@ class DynamicShareBase(object):
         patterns = (
             r'评论(?:区)?\s*[:：]?\s*(?:留言|写下|留下|回复|评论|写|说)?\s*[:：]?\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
             r'(?:留言|写下|留下|回复)\s*[:：]?\s*[「“\"『\']([^」”\"』\']{1,50})[」”\"』\']',
+            # Many creators use Chinese lenticular brackets instead of
+            # quotes: "评论区留言👇【指定短语】".
+            r'(?:评论(?:区)?\s*(?:留言|写下|留下|回复)?\s*[：:]?\s*(?:👇\s*)?|留言\s*[：:]?\s*(?:👇\s*)?)【([^】]{1,50})】',
         )
         for pattern in patterns:
             match = re.search(pattern, combined)
@@ -597,7 +638,16 @@ class DynamicShareBase(object):
             phrase = re.sub(r'\s+', ' ', match.group(1)).strip()
             if phrase:
                 return phrase
-        return str(comment_content or '')
+        return ''
+
+    @classmethod
+    def comment_content_for_rule(cls, comment_content, lottery_rule=None, original_texts=None):
+        """Prefer a quoted comment phrase required by the giveaway rule."""
+        phrase = cls.required_comment_phrase(
+            lottery_rule=lottery_rule,
+            original_texts=original_texts,
+        )
+        return phrase or str(comment_content or '')
 
     @staticmethod
     def _official_lottery_url(business_type=1, business_id=''):
@@ -1219,7 +1269,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             has_three_lian = '三连' in action_scope or '3️⃣连' in action_scope
         has_five_lian = '五连' in action_scope or '5️⃣连' in action_scope
         star_in_action_context = bool(re.search(
-            r'(?:参与方式|参与条件|参与步骤)[^\n]{0,60}[⭐️⭐]',
+            r'(?:参与方式|参与条件|参与步骤)[^\n]{0,60}⭐\ufe0f?',
             favorite_scope,
         ))
         has_favorite = (
@@ -1235,6 +1285,12 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             ))
             or bool(re.search(
                 r'(?:怎么报名|报名方式|参与方式|参与条件|参与步骤)[^\n]{0,80}收藏',
+                favorite_scope,
+            ))
+            # "藏" is a common one-character shorthand for 收藏 in
+            # compact engagement rules such as "关+赞+转+藏".
+            or bool(re.search(
+                r'(?:关|转|赞|评)\s*[+＋&、,和与及]\s*藏',
                 favorite_scope,
             ))
         )
@@ -1356,6 +1412,10 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 normalized,
                 re.I,
             ))
+        if not has_prize and '随机选出' in normalized:
+            # Prize lists sometimes use "（1名）" quotas and say the winners
+            # are randomly selected, without a 抽/送 verb next to each item.
+            has_prize = bool(re.search(r'[（(]\d+名[）)]', normalized))
         # Book titles are commonly written with 《》 after the draw verb and
         # often follow a sentence break, which the generic unit rule cannot
         # bridge. Keep the giveaway verb in the same expression so a book
@@ -1525,13 +1585,26 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         )
         collection_score = sum(1 for word in collection_words if word in normalized)
         collection_score += sum(1 for word in collection_markers if word in normalized)
-        if collection_score >= 2 and not has_action:
+        strong_collection_marker = any(
+            marker in normalized for marker in (
+                '抽奖UP的名字和uid', '抽奖UP的名字和UID',
+                '抽奖up的名字和uid',
+            )
+        )
+        if collection_score >= 2 and (
+            not has_action
+            or strong_collection_marker
+            or (
+                '置顶抽奖' in normalized
+                and ('抽奖合集' in normalized or '本专栏' in normalized)
+            )
+        ):
             result.update(kind='context_or_ad', reason='collection_or_ad')
             return result
 
         # “福利” alone is marketing copy; require a real giveaway verb or
         # an explicit compact engagement rule plus a draw/date/product cue.
-        giveaway_words = ('抽', '揪', '抓', '抢', '送', '赠', '奖品', '有奖', '开奖', '带走', 'roll', '赢取', '领取')
+        giveaway_words = ('抽', '揪', '抓', '抢', '送', '赠', '奖品', '有奖', '开奖', '带走', 'roll', '赢取', '领取', '随机选出')
         # "抽到了/抽到" is colloquial result language, not an invitation to
         # enter. Require a real draw verb form or an explicit giveaway cue.
         reduced_verbs = re.sub(r'抽(?:到了|到|了)', '', normalized)
@@ -2927,10 +3000,21 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
         return self.current_user_name
 
     COMMENT_API_MARKER = '/x/v2/reply/wbi/main'
-    COMMENT_API_ENDPOINT = 'https://api.bilibili.com/x/v2/reply'
+    COMMENT_API_ENDPOINT = 'https://api.bilibili.com/x/v2/reply/wbi/main'
     COMMENT_API_PAGE_SIZE = 20
     COMMENT_API_MAX_PAGES = 10
     COMMENT_API_TIMEOUT = 20
+    # The WBI keys currently embedded in Bilibili's comment bundle. They are
+    # used only to sign the read-only comment-list request; the page session
+    # still supplies the login cookies.
+    WBI_IMG_KEY = '839c8b697b0d44dc80e9a604592bb432'
+    WBI_SUB_KEY = '02cd020b04d64aacad6b3a08d06f8eb0'
+    WBI_MIXIN_TABLE = (
+        46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+        27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+        37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+        22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52,
+    )
 
     COMMENT_API_SCRIPT = r"""
         const endpoint = arguments[0];
@@ -3007,21 +3091,77 @@ return root ? root.getAttribute('data-params') : null;
             time.sleep(0.5)
         return None
 
-    def fetch_comment_page(self, bro, context, page=1):
+    @classmethod
+    def _wbi_key(cls):
+        raw = cls.WBI_IMG_KEY + cls.WBI_SUB_KEY
+        return ''.join(raw[index] for index in cls.WBI_MIXIN_TABLE)[:32]
+
+    @classmethod
+    def _sign_wbi_params(cls, params):
+        signed = {key: str(value) for key, value in params.items()}
+        signed['wts'] = str(int(time.time()))
+        query = urlencode(sorted(signed.items()))
+        signed['w_rid'] = hashlib.md5((query + cls._wbi_key()).encode()).hexdigest()
+        return signed
+
+    def _get_readonly_http_session(self):
+        if self._readonly_http_session is not None:
+            return self._readonly_http_session
+        session = requests.Session()
+        session.headers.update({
+            'User-Agent': (
+                'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 '
+                '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+            ),
+            'Referer': 'https://www.bilibili.com/',
+        })
+        proxy = str(getattr(globals, 'verification_proxy_url', '') or '').strip()
+        if proxy:
+            session.proxies.update({'http': proxy, 'https': proxy})
+        self._readonly_http_session = session
+        return session
+
+    def fetch_comment_page(self, bro, context, page=1, offset=None):
         if not isinstance(context, dict):
             return None
         oid = str(context.get('oid') or '').strip()
         comment_type = str(context.get('type') or '').strip()
         if not oid or not comment_type:
             return None
-        endpoint = self.COMMENT_API_ENDPOINT + '?' + urlencode({
+        if offset is None:
+            offset = ''
+        params = {
             'oid': oid,
             'type': comment_type,
-            'pn': max(1, int(page)),
-            'ps': self.COMMENT_API_PAGE_SIZE,
-            # Bilibili sort=0 is chronological; sort=2 sorts by reply count.
-            'sort': 0,
-        })
+            'mode': 2,
+            'pagination_str': json.dumps(
+                {'offset': str(offset)}, separators=(',', ':')
+            ),
+            'plat': 1,
+            'seek_rpid': '',
+            'web_location': 1315875,
+        }
+        signed = self._sign_wbi_params(params)
+        endpoint = self.COMMENT_API_ENDPOINT + '?' + urlencode(sorted(signed.items()))
+        if type(bro).__module__.startswith('selenium'):
+            try:
+                dynamic_id = self._dynamic_id_from_url(self.share_url or '')
+                referer_id = dynamic_id or oid
+                response = self._get_readonly_http_session().get(
+                    endpoint,
+                    timeout=self.COMMENT_API_TIMEOUT,
+                    headers={
+                        'Referer': 'https://www.bilibili.com/opus/' + str(referer_id)
+                    },
+                )
+                result = response.json()
+            except Exception:
+                result = None
+            if isinstance(result, dict) and result.get('code') == 0:
+                data = result.get('data')
+                return data if isinstance(data, dict) else None
+            # Keep an explicit fallback to the page context. A proxy outage
+            # must not be interpreted as "no comment".
         try:
             bro.set_script_timeout(self.COMMENT_API_TIMEOUT)
         except Exception:
@@ -3087,8 +3227,11 @@ return root ? root.getAttribute('data-params') : null;
         seen = set()
         complete = False
         expected_total = None
+        offset = ''
         for page in range(1, max_pages + 1):
-            data = self.fetch_comment_page(bro, context, page=page)
+            data = self.fetch_comment_page(
+                bro, context, page=page, offset=offset if page > 1 else None
+            )
             if data is None:
                 return None
             replies = data.get('replies')
@@ -3097,12 +3240,25 @@ return root ? root.getAttribute('data-params') : null;
                     seen.add(comment['rpid'])
                     collected.append(comment)
             page_info = data.get('page') or {}
-            try:
-                total = int(page_info.get('count') or 0)
-                size = int(page_info.get('size') or self.COMMENT_API_PAGE_SIZE)
-            except (TypeError, ValueError):
-                return None
-            size = max(1, size)
+            if page_info:
+                try:
+                    total = int(page_info.get('count') or 0)
+                    size = int(page_info.get('size') or self.COMMENT_API_PAGE_SIZE)
+                except (TypeError, ValueError):
+                    return None
+                size = max(1, size)
+                next_offset = ''
+                complete = total <= 0 or page * size >= total
+            else:
+                cursor = data.get('cursor') or {}
+                try:
+                    total = int(cursor.get('all_count') or 0)
+                except (TypeError, ValueError):
+                    return None
+                next_offset = str(
+                    ((cursor.get('pagination_reply') or {}).get('next_offset') or '')
+                )
+                complete = bool(cursor.get('is_end')) or not next_offset
             if expected_total is None:
                 expected_total = total
             elif total != expected_total:
@@ -3116,9 +3272,15 @@ return root ? root.getAttribute('data-params') : null;
                 # A positive total with an empty page is an inconsistent
                 # response, not proof that the user has no comment.
                 return None
-            if page * size >= total:
-                complete = True
+            if complete:
                 break
+            if not next_offset:
+                return None
+            offset = next_offset
+        if collected:
+            # Finding an exact rpid for this account is definitive even when
+            # a very large thread has more pages than the bounded scan.
+            return {'known': True, 'comments': collected}
         if not complete and require_complete:
             # We stopped at the page cap with comments still unread. Do not
             # report a false "known no comment" result.
@@ -3158,16 +3320,13 @@ return root ? root.getAttribute('data-params') : null;
             )
             if visible_has_name:
                 return True
-            if (
-                current_name
-                and len(visible_text.strip()) >= 20
-            ):
-                self.comment_state_fallback_empty = True
+            if current_name and visible_text.strip():
                 mylogger.warning(
-                    '评论分页不完整且当前用户名未出现在可见评论中，按未评论继续：%s',
+                    '评论状态无法确认，且当前用户名未出现在可见评论中：%s',
                     self.share_url or '',
                 )
-                return False
+            # A non-empty visible list is not a complete comment snapshot.
+            # Treat absence as unknown, never as proof that no comment exists.
             return None
         own_comments = state.get('comments') or []
         if not own_comments:
@@ -3227,7 +3386,123 @@ return root ? root.getAttribute('data-params') : null;
         )
         return any(fragment in normalized for fragment in fingerprint_windows)
 
-    def _find_forward_in_own_feed(self, bro, dynamic_id, fingerprint_windows, pages=2):
+    def _fetch_forward_list_page(self, bro, reference_id, offset=''):
+        endpoint = (
+            self.FORWARD_LIST_API
+            + '?id=' + quote(str(reference_id), safe='')
+            + '&offset=' + quote(str(offset), safe='')
+        )
+        if type(bro).__module__.startswith('selenium'):
+            try:
+                response = self._get_readonly_http_session().get(
+                    endpoint,
+                    timeout=20,
+                    headers={
+                        'Referer': (
+                            'https://www.bilibili.com/opus/' + str(reference_id)
+                        )
+                    },
+                )
+                return response.json()
+            except Exception:
+                return None
+        return bro.execute_async_script(self.FORWARD_LIST_SCRIPT, endpoint)
+
+    def _find_forward_in_forward_list(self, bro, reference_ids, pages=20):
+        """Check the official forwarder list for the current account.
+
+        This list is authoritative even when Bilibili flattens a repost of a
+        repost to its root dynamic (so the own feed does not expose the
+        intermediate dynamic id).
+        """
+        wanted = []
+        for value in (reference_ids or []):
+            value = str(value).strip()
+            if value.isdigit() and value not in wanted:
+                wanted.append(value)
+        if not wanted:
+            return False
+        saw_valid_items = False
+        for reference_id in wanted:
+            offset = ''
+            for _ in range(max(1, int(pages))):
+                result = self._fetch_forward_list_page(
+                    bro, reference_id, offset
+                )
+                if not isinstance(result, dict):
+                    return None
+                if result.get('timeout') or result.get('error') or result.get('invalid_json'):
+                    return None
+                if result.get('code') != 0:
+                    return None
+                data = result.get('data') or {}
+                items = data.get('items')
+                if not isinstance(items, list):
+                    return None
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    user = item.get('user')
+                    if not isinstance(user, dict) or user.get('mid') is None:
+                        continue
+                    saw_valid_items = True
+                    if str(user.get('mid')) == str(self.user_id):
+                        return True
+                next_offset = str(data.get('offset') or '')
+                if (
+                    not data.get('has_more')
+                    or not next_offset
+                    or next_offset == offset
+                ):
+                    break
+                offset = next_offset
+                if type(bro).__module__.startswith('selenium'):
+                    time.sleep(0.1)
+        # A successful list response with real user rows but no current UID is
+        # enough to allow the first repost. Do not use similar text as proof.
+        return False if saw_valid_items else None
+
+    def _find_forward_in_own_feed(self, bro, reference_ids, pages=10, not_before_ts=None):
+        """Return exact forward evidence from the account's own feed.
+
+        A repost of a repost is flattened by Bilibili to the root dynamic, so
+        callers pass both the target id and its optional root orig id. Text
+        similarity is deliberately not accepted as proof: campaign reposts
+        often share identical copy and caused duplicate forwards.
+        """
+        wanted = {
+            str(value).strip()
+            for value in (reference_ids or [])
+            if str(value).strip()
+        }
+        if not wanted:
+            return False
+        space_url = 'https://space.bilibili.com/%s/dynamic' % self.user_id
+        try:
+            current_host = urlparse(str(bro.current_url or '')).hostname or ''
+        except Exception:
+            current_host = ''
+        try:
+            if current_host != 'space.bilibili.com':
+                bro.get(space_url)
+                # The real Selenium driver uses page_load_strategy=none; give
+                # the SPA time to attach the space-page referer before the
+                # feed API call, otherwise Bilibili can answer -352.
+                if type(bro).__module__.startswith('selenium'):
+                    time.sleep(2)
+                # The real Selenium driver uses page_load_strategy=none; wait
+                # for the SPA so the feed request carries the right referer.
+                if type(bro).__module__.startswith('selenium'):
+                    try:
+                        WebDriverWait(bro, 15).until(
+                            lambda driver: driver.execute_script(
+                                'return document.readyState'
+                            ) in ('interactive', 'complete')
+                        )
+                    except Exception:
+                        pass
+        except Exception:
+            return None
         offset = ''
         for _ in range(max(1, int(pages))):
             endpoint = self.OWN_FEED_API_TEMPLATE % (
@@ -3244,16 +3519,34 @@ return root ? root.getAttribute('data-params') : null;
             items = result.get('items')
             if not isinstance(items, list) or not items:
                 return None
+            page_pub_times = []
             for item in items:
                 if not isinstance(item, dict):
                     continue
-                if str(item.get('orig_id') or '') == str(dynamic_id):
+                item_ids = {
+                    str(item.get('orig_id') or ''),
+                    str(item.get('id') or ''),
+                }
+                if wanted.intersection(item_ids):
                     return True
-                if self._forward_text_matches(
-                    (str(item.get('text') or '') + ' ' + str(item.get('orig_text') or '')),
-                    fingerprint_windows,
-                ):
-                    return True
+                try:
+                    pub_ts = int(item.get('pub_ts') or 0)
+                except (TypeError, ValueError):
+                    pub_ts = 0
+                if pub_ts > 0:
+                    page_pub_times.append(pub_ts)
+            cutoff = not_before_ts
+            if cutoff is None:
+                cutoff = getattr(self, 'target_publish_ts', None)
+            try:
+                cutoff = int(cutoff) if cutoff is not None else 0
+            except (TypeError, ValueError):
+                cutoff = 0
+            if cutoff and page_pub_times and min(page_pub_times) < cutoff:
+                # The feed is reverse chronological. Any repost of this target
+                # must have happened after the target was published, so an
+                # older page proves there is no existing repost.
+                return False
             next_offset = str(result.get('offset') or '')
             if (
                 not result.get('has_more')
@@ -3262,9 +3555,73 @@ return root ? root.getAttribute('data-params') : null;
             ):
                 return False
             offset = next_offset
-        return False
+        # We stopped while the feed still had more pages. Do not claim that
+        # the repost is absent; the caller should verify through the DOM or
+        # leave the action uncertain.
+        return None
 
-    def is_already_forwarded(self, bro, current_url=None, original_text=''):
+    @staticmethod
+    def _dynamic_id_from_url(url):
+        match = re.search(r'/(\d+)(?:\?|$)', str(url or ''))
+        return match.group(1) if match else None
+
+    def get_forward_reference_ids(self, bro):
+        """Return target dynamic id and, for a repost, its root orig id."""
+        dynamic_id = self._dynamic_id_from_url(getattr(bro, 'current_url', ''))
+        if not dynamic_id:
+            return []
+        ids = [dynamic_id]
+        try:
+            item = self._request_detail_endpoint(
+                bro,
+                dynamic_id,
+                'https://api.bilibili.com/x/polymer/web-dynamic/v1/detail',
+            )
+        except Exception:
+            item = None
+        if not isinstance(item, dict) and type(bro).__module__.startswith('selenium'):
+            # The browser detail endpoint occasionally returns HTML/412 on
+            # the action IP. The read-only verification proxy is independent
+            # and can recover the root id needed for duplicate protection.
+            try:
+                response = self._get_readonly_http_session().get(
+                    'https://api.bilibili.com/x/polymer/web-dynamic/v1/detail',
+                    params={'id': dynamic_id},
+                    timeout=20,
+                    headers={
+                        'Referer': 'https://www.bilibili.com/opus/' + dynamic_id
+                    },
+                )
+                payload = response.json()
+                item = ((payload.get('data') or {}).get('item'))
+            except Exception:
+                item = None
+        if isinstance(item, dict):
+            modules = item.get('modules') or {}
+            if isinstance(modules, list):
+                author = next(
+                    (
+                        (module or {}).get('module_author') or {}
+                        for module in modules
+                        if isinstance(module, dict) and module.get('module_author')
+                    ),
+                    {},
+                )
+            else:
+                author = modules.get('module_author') or {}
+            pub_ts = author.get('pub_ts')
+            if pub_ts is not None:
+                try:
+                    self.target_publish_ts = int(pub_ts)
+                except (TypeError, ValueError):
+                    self.target_publish_ts = None
+            orig = item.get('orig') or {}
+            orig_id = str(orig.get('id_str') or orig.get('id') or '').strip()
+            if orig_id.isdigit() and orig_id not in ids:
+                ids.append(orig_id)
+        return ids
+
+    def is_already_forwarded(self, bro, current_url=None, original_text='', reference_ids=None):
         buttons = self.get_visible_elements(bro, self.FORWARD_CSS)
         for button in buttons:
             text = (button.get_attribute('innerText') or button.text or '').strip()
@@ -3276,72 +3633,68 @@ return root ? root.getAttribute('data-params') : null;
                 or aria_pressed == "true"
             ):
                 return True
-        # The opus DOM does not expose a stable "forwarded" class on the
-        # toolbar. Check the user's own dynamic feed as a second signal.
         if not current_url:
             return False
-        match = re.search(r'/(\d+)(?:\?|$)', str(current_url))
-        if not match:
+        dynamic_id = self._dynamic_id_from_url(current_url)
+        if not dynamic_id:
             return False
-        dynamic_id = match.group(1)
+        wanted = [dynamic_id]
+        for value in (reference_ids or getattr(self, 'forward_reference_ids', []) or []):
+            value = str(value).strip()
+            if value and value not in wanted:
+                wanted.append(value)
         original_url = current_url
-        fingerprint_windows = self._forward_fingerprint_windows(original_text)
-        api_result = self._find_forward_in_own_feed(
-            bro, dynamic_id, fingerprint_windows, pages=2
-        )
+        list_result = self._find_forward_in_forward_list(bro, wanted, pages=20)
+        if list_result is True:
+            return True
+        api_result = self._find_forward_in_own_feed(bro, wanted, pages=50)
         if api_result is not None:
-            return api_result
+            # _find_forward_in_own_feed may navigate to the profile feed for
+            # a reliable referer; restore the lottery page before any click.
+            try:
+                bro.get(original_url)
+            except Exception:
+                pass
+        if api_result is True:
+            return True
+        if list_result is False:
+            # The recent forward list is definitive enough to allow the first
+            # repost; a later own-feed miss does not undo that decision.
+            return False
+        if api_result is False:
+            return False
+        # Both structured checks were inconclusive; fall through to the DOM
+        # exact-id check below.
+        # DOM fallback: only exact dynamic ids count; matching copied text is
+        # not proof and would create duplicate root reposts.
         try:
             space_url = 'https://space.bilibili.com/%s/dynamic' % self.user_id
             bro.get(space_url)
-            WebDriverWait(bro, 15).until(
-                lambda driver: driver.execute_script('return document.readyState')
-                in ('interactive', 'complete')
-            )
+            if type(bro).__module__.startswith('selenium'):
+                try:
+                    WebDriverWait(bro, 15).until(
+                        lambda driver: driver.execute_script(
+                            'return document.readyState'
+                        ) in ('interactive', 'complete')
+                    )
+                except Exception:
+                    pass
             deadline = time.monotonic() + float(self.forward_confirm_timeout_seconds)
             reloaded = False
-            fingerprints = original_text if isinstance(original_text, (tuple, list)) else [original_text]
-            fingerprint_windows = self._forward_fingerprint_windows(original_text)
             started = time.monotonic()
             while time.monotonic() < deadline:
                 cards = self.get_visible_elements(bro, '.bili-dyn-item')
-                try:
-                    body_text = str(
-                        bro.find_element(By.TAG_NAME, 'body').text or ''
-                    )
-                except Exception:
-                    body_text = ''
-                normalized_body = re.sub(
-                    r'[^0-9a-z\u4e00-\u9fff]+', '',
-                    str(body_text).lower(),
-                )
-                if dynamic_id in body_text:
-                    bro.get(original_url)
-                    return True
-                if any(fragment in normalized_body for fragment in fingerprint_windows):
-                    bro.get(original_url)
-                    return True
                 for card in cards:
                     html = card.get_attribute('outerHTML') or ''
                     text = (card.get_attribute('innerText') or card.text or '')
-                    if dynamic_id in html or dynamic_id in text:
+                    if any(value in html or value in text for value in wanted):
                         bro.get(original_url)
                         return True
-                    normalized_card = re.sub(
-                        r'[^0-9a-z\u4e00-\u9fff]+', '',
-                        str(text or '').lower(),
-                    )
-                    if any(fragment in normalized_card for fragment in fingerprint_windows):
-                        bro.get(original_url)
-                        return True
-                    links = card.find_elements(By.TAG_NAME, 'a')
-                    for link in links:
+                    for link in card.find_elements(By.TAG_NAME, 'a'):
                         href = link.get_attribute('href') or ''
-                        if dynamic_id in href:
+                        if any(value in href for value in wanted):
                             bro.get(original_url)
                             return True
-                # If the SPA rendered an empty shell or only the first page,
-                # reload once and continue scrolling. This is read-only.
                 if not reloaded and time.monotonic() - started >= 12:
                     reloaded = True
                     try:
@@ -3350,9 +3703,6 @@ return root ? root.getAttribute('data-params') : null;
                         bro.get(space_url)
                 bro.execute_script('window.scrollBy(0, 900)')
                 time.sleep(1.5)
-            # A slow SPA render is not evidence that forwarding did not
-            # happen. Do not risk a duplicate post; callers must verify the
-            # action instead of treating this as a definitive False.
             mylogger.warning('个人动态页未加载出目标动态，无法确认是否已转发')
             bro.get(original_url)
             return None
@@ -3361,9 +3711,7 @@ return root ? root.getAttribute('data-params') : null;
                 bro.get(original_url)
             except Exception:
                 pass
-            return False
-        bro.get(original_url)
-        return False
+            return None
 
     def click_follow_all(self, bro, chains):
         dynamic_url = bro.current_url

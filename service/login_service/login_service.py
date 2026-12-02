@@ -154,6 +154,11 @@ class LoginService(object):
     @staticmethod
     def _parse_cookie_value(cookie_value):
         value = str(cookie_value or '').strip()
+        # Docker/.env tooling sometimes preserves a shell-style wrapping quote
+        # around a complete Cookie header. Strip only a matching outer pair;
+        # individual cookie values may legitimately contain quotes.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ('\"', "'"):
+            value = value[1:-1].strip()
         if value.startswith('['):
             cookies = json.loads(value)
             if not isinstance(cookies, list):
@@ -166,6 +171,7 @@ class LoginService(object):
             cookies = []
             for item in value.split(';'):
                 name, separator, cookie_value = item.strip().partition('=')
+                name = name.strip().strip('\"').strip("'")
                 if separator and name:
                     cookies.append({
                         'name': name,

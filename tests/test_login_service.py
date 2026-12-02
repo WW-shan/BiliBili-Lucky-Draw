@@ -128,6 +128,22 @@ class LoginServiceTests(unittest.TestCase):
             ['SESSDATA', 'bili_jct'],
         )
 
+    def test_cookie_header_with_outer_quotes_is_normalized(self):
+        browser = FakeBrowser('{"code":0,"data":{"isLogin":true,"mid":35549700}}')
+
+        with patch.object(
+            globals,
+            'cookie_value',
+            '"SESSDATA=test-session; bili_jct=test-csrf"',
+        ):
+            uid = LoginService(browser, None, 'placeholder').login_by_cookie()
+
+        self.assertEqual(uid, '35549700')
+        self.assertEqual(
+            [cookie['name'] for cookie in browser.cookies],
+            ['SESSDATA', 'bili_jct'],
+        )
+
     def test_write_actions_require_bili_jct_cookie(self):
         browser = FakeBrowser('{}')
         service = LoginService(browser, None, 'placeholder')

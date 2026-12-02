@@ -137,52 +137,121 @@ class ShareOneDynamicTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 share.click_favorite(browser, Mock())
 
-    def test_forward_detection_matches_rendered_page_text_without_card_id(self):
+    def test_forward_list_detects_current_user_by_mid(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        browser = Mock()
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'data': {
+                'items': [{'user': {'mid': 35549700, 'name': '梦与时光遇--'}}],
+                'has_more': False,
+                'offset': '',
+            },
+        }
+
+        self.assertTrue(share._find_forward_in_forward_list(browser, ['1272633315574153218']))
+
+    def test_forward_list_checks_root_reference_for_duplicate_repost(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        browser = Mock()
+        browser.execute_async_script.side_effect = [
+            {
+                'code': 0,
+                'data': {
+                    'items': [{'user': {'mid': 12345}}],
+                    'has_more': False,
+                    'offset': '',
+                },
+            },
+            {
+                'code': 0,
+                'data': {
+                    'items': [{'user': {'mid': 35549700}}],
+                    'has_more': False,
+                    'offset': '',
+                },
+            },
+        ]
+
+        self.assertTrue(share._find_forward_in_forward_list(
+            browser, ['1272633315574153218', '1272349813424259107']
+        ))
+
+    def test_forward_list_reports_absent_user_definitively(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        browser = Mock()
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'data': {
+                'items': [{'user': {'mid': 12345, 'name': '其他用户'}}],
+                'has_more': False,
+                'offset': '',
+            },
+        }
+
+        self.assertFalse(share._find_forward_in_forward_list(browser, ['1268224235297308675']))
+
+    def test_forward_detection_matches_explicit_forward_root_reference(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        browser = Mock()
+        browser.current_url = 'https://www.bilibili.com/opus/1272633315574153218'
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'items': [{'id': '1277000000000000000', 'orig_id': '1272349813424259107', 'text': '来了'}],
+            'has_more': False,
+            'offset': '',
+        }
+        share.get_visible_elements = Mock(return_value=[])
+        result = share.is_already_forwarded(
+            browser,
+            'https://www.bilibili.com/opus/1272633315574153218',
+            reference_ids=['1272633315574153218', '1272349813424259107'],
+        )
+        self.assertTrue(result)
+
+    def test_forward_list_miss_falls_back_to_exact_own_feed_match(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        browser = Mock()
+        browser.current_url = 'https://www.bilibili.com/opus/1276309820527345682'
+        share.get_visible_elements = Mock(return_value=[])
+        share._find_forward_in_forward_list = Mock(return_value=False)
+        share._find_forward_in_own_feed = Mock(return_value=True)
+
+        self.assertTrue(share.is_already_forwarded(
+            browser, 'https://www.bilibili.com/opus/1276309820527345682'
+        ))
+
+    def test_forward_detection_rejects_similar_text_without_exact_id(self):
         share = DynamicShareBase()
         share.user_id = '35549700'
         share.forward_confirm_timeout_seconds = 0.2
         browser = Mock()
         browser.current_url = 'https://www.bilibili.com/opus/1268630998801711121'
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'items': [{
+                'id': '1277000000000000000',
+                'orig_id': '1270000000000000001',
+                'text': '主人早上好 突然的降温还没准备好 转发+关注 抽1位主人送冬季温暖新品',
+                'orig_text': '主人早上好 突然的降温还没准备好 转发+关注@三只松鼠官方 抽1位主人送冬季温暖新品',
+            }],
+            'has_more': False,
+            'offset': '',
+        }
         browser.execute_script.return_value = 'complete'
-        body = Mock()
-        body.text = (
-            '梦与时光遇-- 7小时前 来了 三只松鼠官方 鼠鼠新品抢先尝 '
-            '主人早上好 突然的降温还没准备好 转发+关注@三只松鼠官方 抽1位主人送冬季温暖新品'
-        )
-        card = Mock()
-        card.get_attribute.side_effect = lambda name: '梦与时光遇-- 7小时前 来了' if name in ('innerText', 'outerHTML') else ''
-        card.find_elements.return_value = []
-        browser.find_element.return_value = body
-        share.get_visible_elements = Mock(return_value=[card])
+        share.get_visible_elements = Mock(return_value=[])
         with patch('service.share_service.share_one_dynamic.time.sleep'):
             result = share.is_already_forwarded(
                 browser,
                 'https://www.bilibili.com/opus/1268630998801711121',
                 ['主人早上好 突然的降温还没准备好 转发+关注 抽1位主人送冬季温暖新品'],
             )
-        self.assertTrue(result)
-
-    def test_forward_detection_matches_saved_rule_text_without_original_id(self):
-        share = DynamicShareBase()
-        share.user_id = '35549700'
-        browser = Mock()
-        browser.current_url = 'https://www.bilibili.com/opus/1273316930516680745'
-        browser.execute_script.return_value = 'complete'
-        card = Mock()
-        card.get_attribute.side_effect = lambda name: (
-            '薄雪初积，轻揽冬辰 来酷Air 14酷睿版 990g轻薄机身 转发关注抽1个笔记本支架'
-            if name == 'innerText' else ''
-        )
-        card.find_elements.return_value = []
-        browser.find_elements.return_value = [card]
-        share.get_visible_elements = Mock(return_value=[card])
-        with patch('service.share_service.share_one_dynamic.time.sleep'):
-            result = share.is_already_forwarded(
-                browser,
-                'https://www.bilibili.com/opus/1273316930516680745',
-                ['薄雪初积，轻揽冬辰\n来酷Air 14酷睿版\n990g轻薄机身，踏处不留痕\n<转发+关注>抽1个【来酷笔记本支架】'],
-            )
-        self.assertTrue(result)
+        self.assertIsNot(result, True)
 
     def test_forward_detection_rechecks_slow_dynamic_feed(self):
         share = DynamicShareBase()
@@ -535,6 +604,27 @@ class ShareOneDynamicTests(unittest.TestCase):
         share.click_reserve.assert_called_once()
         self.assertEqual(share.share_status, 0)
         self.assertIsNone(share.last_error)
+
+    def test_generic_rule_reuses_existing_comment_without_posting_again(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        with patch.object(share, 'wait_page_ready'), patch.object(
+            share, 'is_expired_dynamic', return_value=False
+        ), patch.object(share, 'ensure_publish_cookie'), patch.object(
+            share, 'has_current_user_comment', return_value=True
+        ) as has_comment, patch.object(share, 'commit_comment') as commit_comment, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                browser, Mock(), 'https://www.bilibili.com/opus/123',
+                'share', '新的随机评论', lottery_kind='plain_text',
+                lottery_rule={'text': '关注+评论，12.05随机抽1位。'},
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['comment'],
+            )
+
+        has_comment.assert_called_once_with(browser, expected_content=None)
+        commit_comment.assert_not_called()
 
     def test_share_one_uses_required_comment_phrase(self):
         browser = Mock()
@@ -1551,6 +1641,53 @@ class ShareOneDynamicTests(unittest.TestCase):
             sorted(['follow', 'comment', 'like', 'favorite', 'forward']),
         )
 
+    def test_collection_with_incidental_forward_comment_instruction_is_rejected(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '【给up添加特别关注，可以第一时间收到抽奖合集更新通知哦！】（置顶抽奖可以多多参与）\n'
+                '【本专栏点赞到一百五的话，工具人光速去制作新的抽奖合集】\n'
+                '【温馨提示：转发加码抽奖，要选择转发并评论哦，而不是评论并转发哦】\n'
+                '【置顶抽奖①】开奖日期：12.20 DJI OSMO Pocket 4 一台*1\n'
+                '抽奖UP的名字和uid：【王卡卡Ken】、【81437098】\n'
+                '【置顶抽奖②】开奖日期：12.1 努比亚手机*1\n'
+                '抽奖UP的名字和uid：【测测君】、【2873935】\n'
+                '链接在评论区'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertFalse(result['confirmed'], result)
+        self.assertEqual(result['kind'], 'context_or_ad')
+
+    def test_random_select_wording_is_recognized_as_giveaway(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '【转发+评论】本动态：\n'
+                '爱国者星璨大岚智能中控版机箱（1名）\n'
+                'D-COOLING 雪界 DF360 一体水冷（1名）\n'
+                '分别从动态/视频评论区随机选出\n'
+                '参与方式：关注 评论+点赞+转发这条动态/视频，就能参与！\n'
+                '截止时间：2026年12月6日'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            sorted(result['required_actions']),
+            sorted(['follow', 'comment', 'like', 'forward']),
+        )
+
+    def test_favorite_zang_shorthand_is_recognized(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '参与方式：关+赞 + 转 + 藏\n'
+                '评论区留言【用相机定格生活，用小黄人照顾日常】\n'
+                '活动时间：11月4号-12月5号，随机抽取1位送出【相机】。'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertIn('favorite', result['required_actions'])
+
     def test_explicit_collect_in_participation_steps_is_recognized(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
@@ -1574,6 +1711,19 @@ class ShareOneDynamicTests(unittest.TestCase):
             sorted(result['required_actions']),
             sorted(['follow', 'comment', 'like', 'forward']),
         )
+
+    def test_warning_emoji_does_not_add_favorite_action(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '【转发+评论】本动态：爱国者机箱（1名）\n'
+                '分别从动态/视频评论区随机选出\n'
+                '参与方式：关注 评论+点赞+转发这条动态/视频\n'
+                '注意⚠️：一定要关注并评论+三连+转发，才能成功参与！'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertNotIn('favorite', result['required_actions'])
 
     def test_product_star_copy_does_not_add_favorite_action(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
@@ -3244,6 +3394,30 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertEqual(content, '想当体验官')
 
+    def test_comment_phrase_ignores_prize_bracket_after_action_list(self):
+        share = DynamicShareBase()
+
+        content = share.required_comment_phrase(
+            {'text': '关注+评论+点赞+转发，抽1位送【礼盒】'},
+        )
+
+        self.assertEqual(content, '')
+
+    def test_comment_content_extracts_bracket_required_phrase(self):
+        share = DynamicShareBase()
+
+        content = share.comment_content_for_rule(
+            '随机评论',
+            {'text': (
+                '参与方式：关+赞+转+藏\n'
+                '评论区留言👇\n'
+                '【用相机定格生活，用小黄人照顾日常】\n'
+                '开奖时间12.5'
+            )},
+        )
+
+        self.assertEqual(content, '用相机定格生活，用小黄人照顾日常')
+
     def test_comment_content_extracts_colon_required_phrase(self):
         share = DynamicShareBase()
 
@@ -3269,7 +3443,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertFalse(share.comment_state_fallback_empty)
 
-    def test_comment_unknown_pagination_can_use_visible_comments_if_absent(self):
+    def test_comment_unknown_pagination_does_not_assume_absent(self):
         share = DynamicShareBase()
         share.user_id = '35549700'
         comments = Mock()
@@ -3282,8 +3456,8 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         result = share.has_current_user_comment(Mock())
 
-        self.assertFalse(result)
-        self.assertTrue(share.comment_state_fallback_empty)
+        self.assertIsNone(result)
+        self.assertFalse(share.comment_state_fallback_empty)
 
     def test_comment_precheck_requires_matching_required_phrase(self):
         share = DynamicShareBase()
@@ -3374,12 +3548,19 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         self.assertEqual(context, {'oid': '417133530', 'type': '11'})
 
-    def test_comment_api_uses_time_sort_for_latest_comments(self):
+    def test_comment_api_uses_signed_wbi_time_sort(self):
         share = DynamicShareBase()
         browser = Mock()
         browser.execute_async_script.return_value = {
             'code': 0,
-            'data': {'page': {'count': 0, 'size': 20, 'num': 1}, 'replies': []},
+            'data': {
+                'cursor': {
+                    'all_count': 1,
+                    'is_end': True,
+                    'pagination_reply': {'next_offset': ''},
+                },
+                'replies': [],
+            },
         }
 
         share.fetch_comment_page(
@@ -3387,7 +3568,42 @@ class ShareOneDynamicTests(unittest.TestCase):
         )
 
         endpoint = browser.execute_async_script.call_args.args[1]
-        self.assertIn('sort=0', endpoint)
+        self.assertIn('/x/v2/reply/wbi/main?', endpoint)
+        self.assertIn('mode=2', endpoint)
+        self.assertIn('w_rid=', endpoint)
+        self.assertIn('wts=', endpoint)
+
+    def test_comment_wbi_cursor_pagination_finds_current_user(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        share.fetch_comment_page = Mock(side_effect=[
+            {
+                'cursor': {
+                    'all_count': 40,
+                    'is_end': False,
+                    'pagination_reply': {'next_offset': 'next-page'},
+                },
+                'replies': [{'rpid': 'other', 'member': {'mid': 123}, 'content': {'message': '别人'}}],
+            },
+            {
+                'cursor': {
+                    'all_count': 40,
+                    'is_end': True,
+                    'pagination_reply': {'next_offset': ''},
+                },
+                'replies': [{'rpid': 'mine', 'member': {'mid': 35549700}, 'content': {'message': '我的评论'}}],
+            },
+        ])
+
+        state = share.get_current_user_comments(
+            Mock(), context={'oid': '1', 'type': '11'}, pages=2
+        )
+
+        self.assertEqual(state['comments'], [{'rpid': 'mine', 'content': '我的评论'}])
+        self.assertEqual(
+            share.fetch_comment_page.call_args_list[1].kwargs.get('offset'),
+            'next-page',
+        )
 
     def test_comment_context_reset_discards_previous_navigation_logs(self):
         share = DynamicShareBase()
@@ -3546,6 +3762,39 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 3)
         self.assertIn('comment editor missing', share.last_error)
 
+    def test_share_one_uses_forward_root_reference_for_dedupe(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        browser.current_url = 'https://t.bilibili.com/1272633315574153218'
+        seen = {}
+
+        def fake_forwarded(driver, url, *args, **kwargs):
+            seen['reference_ids'] = list(share.forward_reference_ids)
+            return True
+
+        with patch.object(share, 'wait_page_ready'), patch.object(
+            share, 'is_expired_dynamic', return_value=False
+        ), patch.object(share, 'ensure_publish_cookie'), patch.object(
+            share, '_request_detail_endpoint',
+            return_value={'orig': {'id_str': '1272349813424259107'}},
+        ), patch.object(
+            share, 'is_already_forwarded', side_effect=fake_forwarded
+        ), patch.object(share, 'click_share') as click_share, patch(
+            'service.share_service.share_one_dynamic.random_sleep'
+        ):
+            share.share_one(
+                browser, Mock(),
+                'https://t.bilibili.com/1272633315574153218',
+                'share', 'comment', lottery_kind='plain_text',
+                lottery_end_time='2099-12-31 00:00:00',
+                required_actions=['forward'],
+            )
+
+        self.assertIn('1272633315574153218', seen['reference_ids'])
+        self.assertIn('1272349813424259107', seen['reference_ids'])
+        click_share.assert_not_called()
+        self.assertEqual(share.share_status, 0)
+
     def test_plain_text_lottery_does_not_call_official_notice_before_actions(self):
         share = DynamicShareBase()
         share.wait_page_ready = Mock()
@@ -3628,7 +3877,7 @@ class ShareOneDynamicTests(unittest.TestCase):
             'code': 0, 'items': [], 'has_more': False, 'offset': '',
         }
 
-        share._find_forward_in_own_feed(browser, '123', set())
+        share._find_forward_in_own_feed(browser, {'123'}, pages=1)
 
         endpoint = browser.execute_async_script.call_args.args[1]
         self.assertIn('host_mid=35549700', endpoint)

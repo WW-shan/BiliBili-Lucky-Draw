@@ -623,6 +623,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         click_share.assert_called_once_with(browser, chains, 'share')
         self.assertEqual(share.share_status, 0)
         self.assertIsNone(share.last_error)
+        self.assertTrue(share.forward_attempted)
         self.assertEqual(share.share_url, 'https://www.bilibili.com/opus/123')
 
     def test_detail_fetch_runs_from_www_origin(self):

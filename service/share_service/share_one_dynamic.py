@@ -182,6 +182,7 @@ class DynamicShareBase(object):
         self.reserve_required = False
         self.reserve_id = ''
         self.reserve_total = 0
+        self.forward_attempted = False
         self.last_error = None
         self.last_api_reason = None
         self.last_api_message = ''
@@ -424,6 +425,10 @@ class DynamicShareBase(object):
                     # remains incomplete and the outer layer re-verifies it.
                     raise Exception("转发状态未能确认，稍后重试")
                 else:
+                    # Record that a submit was attempted before clicking.
+                    # If the post-submit confirmation is ambiguous, the
+                    # outer worker must not click the same post again.
+                    self.forward_attempted = True
                     self.click_share(bro, chains, share_content)
                     confirmed = self.is_already_forwarded(
                         bro, lucky_dynamic_url,

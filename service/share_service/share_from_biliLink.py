@@ -66,6 +66,15 @@ class BiliLinkShare(object):
         ))
 
     @staticmethod
+    def _is_uncertain_forward_failure(error):
+        text = str(error or '')
+        return any(marker in text for marker in (
+            '转发提交后未在个人动态确认',
+            '转发提交后状态未能确认',
+            '转发状态未能确认',
+        ))
+
+    @staticmethod
     def _official_business_from_rule(data):
         rule = BiliLinkShare._parse_rule_payload(data.get('lottery_rule'))
         return (
@@ -231,6 +240,23 @@ class BiliLinkShare(object):
                     original_texts=self._rule_texts(data),
                 )
                 if dyn.last_error:
+                    if (
+                        getattr(dyn, 'forward_attempted', False) is True
+                        and self._is_uncertain_forward_failure(dyn.last_error)
+                    ):
+                        mylogger.warning(
+                            '转发动作已提交但无法确认，排除以避免重复转发：%s',
+                            lucky_dynamic_url,
+                        )
+                        self.draw_dynamic_dao.update_sharedUrl(
+                            url=lucky_dynamic_url, status='4'
+                        )
+                        self.lottery_ready_dao.delete_by_url(lucky_dynamic_url)
+                        self.scan_cache_dao.save_success(
+                            'lottery', lucky_dynamic_url,
+                            data.get('source') or '', data.get('note') or '', 0,
+                        )
+                        continue
                     if self._is_non_retryable_action_failure(dyn.last_error):
                         mylogger.info(
                             '活动因账号关系或源设置无法参与，排除并停止重试：%s',

@@ -553,6 +553,43 @@ class BiliLinkShareTests(unittest.TestCase):
         )
         service.share_info_dao.insert_shareInfo.assert_not_called()
 
+    def test_uncertain_forward_failure_is_excluded_to_prevent_duplicate_submit(self):
+        service = self.build_service()
+        service.share_info_dao.query_shareInfo_by_shareUrl.return_value = []
+        login = Mock()
+        login.login_by_cookie.return_value = '35549700'
+        dynamic = Mock()
+        dynamic.share_status = 3
+        dynamic.status = 3
+        dynamic.forward_attempted = True
+        dynamic.last_error = '转发提交后未在个人动态确认'
+        dynamic.get_risk_control_evidence.return_value = None
+
+        with patch(
+            'service.share_service.share_from_biliLink.LoginService',
+            return_value=login,
+        ), patch(
+            'service.share_service.share_from_biliLink.DynamicShareBase',
+            return_value=dynamic,
+        ), patch(
+            'service.share_service.share_from_biliLink.get_random_share_content',
+            return_value='share',
+        ), patch(
+            'service.share_service.share_from_biliLink.get_random_comment_content',
+            return_value='comment',
+        ):
+            service.do_share_by_links()
+
+        service.draw_dynamic_dao.update_sharedUrl.assert_called_once_with(
+            url='https://www.bilibili.com/opus/1270000000000000001', status='4'
+        )
+        service.lottery_ready_dao.delete_by_url.assert_called_once_with(
+            'https://www.bilibili.com/opus/1270000000000000001'
+        )
+        service.scan_cache_dao.save_success.assert_called_once()
+        service.scan_cache_dao.save_failure.assert_not_called()
+        service.share_info_dao.insert_shareInfo.assert_not_called()
+
     def test_existing_share_record_marks_pending_queue_done(self):
         service = self.build_service()
         service.share_info_dao.query_shareInfo_by_shareUrl.return_value = [{'status': 0}]
@@ -670,6 +707,14 @@ class BiliLinkShareTests(unittest.TestCase):
 
         self.assertEqual(parsed['text'], '第一行\n第二行')
         self.assertEqual(parsed['official_business_id'], '5909856')
+
+    def test_uncertain_forward_failure_is_non_retryable(self):
+        self.assertTrue(BiliLinkShare._is_uncertain_forward_failure(
+            '转发提交后未在个人动态确认'
+        ))
+        self.assertFalse(BiliLinkShare._is_uncertain_forward_failure(
+            '评论提交后未确认，稍后重试'
+        ))
 
     def test_privacy_blocked_follow_is_non_retryable(self):
         self.assertTrue(BiliLinkShare._is_non_retryable_action_failure(

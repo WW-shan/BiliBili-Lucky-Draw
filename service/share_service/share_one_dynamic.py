@@ -3002,7 +3002,7 @@ fetch('https://api.bilibili.com/x/web-interface/nav', {credentials: 'include'})
     COMMENT_API_MARKER = '/x/v2/reply/wbi/main'
     COMMENT_API_ENDPOINT = 'https://api.bilibili.com/x/v2/reply/wbi/main'
     COMMENT_API_PAGE_SIZE = 20
-    COMMENT_API_MAX_PAGES = 10
+    COMMENT_API_MAX_PAGES = 20
     COMMENT_API_TIMEOUT = 20
     # The WBI keys currently embedded in Bilibili's comment bundle. They are
     # used only to sign the read-only comment-list request; the page session
@@ -3295,7 +3295,10 @@ return root ? root.getAttribute('data-params') : null;
         )
         self.comment_context = self.wait_for_comment_context(bro)
         state = self.get_current_user_comments(
-            bro, context=self.comment_context
+            bro,
+            context=self.comment_context,
+            pages=20,
+            require_complete=False,
         )
         if state is None:
             # For very large comment threads the bounded API snapshot is
@@ -4003,7 +4006,9 @@ fetch(url, {
             )
             if not context:
                 raise RuntimeError('评论状态无法确认：评论接口未加载')
-            state = self.get_current_user_comments(bro, context=context)
+            state = self.get_current_user_comments(
+                bro, context=context, pages=20, require_complete=False
+            )
             if state is None and self.comment_state_fallback_empty:
                 mylogger.warning(
                     '评论列表分页不完整，沿用可见评论预检查结果继续：%s',

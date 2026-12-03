@@ -849,6 +849,40 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(restored)
         self.assertIn('转发并关注', DynamicShareBase._dynamic_item_text(item))
 
+    def test_draw_card_text_recovery_uses_rendered_dynamic_text(self):
+        item = {
+            'type': 'DYNAMIC_TYPE_DRAW',
+            'modules': {'module_dynamic': {'desc': None, 'major': {}}},
+        }
+        browser = Mock()
+        browser.current_url = 'https://www.bilibili.com/opus/1277197040489594889'
+        share = DynamicShareBase()
+        share._recover_opus_content_text = Mock(return_value='')
+        share.get_dynamic_text = Mock(
+            return_value='康师傅请各位传承人吃面，关注、点赞、评论、转发本条动态，评论区抽3位。'
+        )
+
+        restored = share._restore_draw_text_from_page(
+            browser, item, 'https://www.bilibili.com/opus/1277197040489594889'
+        )
+
+        self.assertTrue(restored)
+        self.assertIn('评论区抽3位', DynamicShareBase._dynamic_item_text(item))
+
+    def test_food_treat_is_recognized_as_prize(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '康师傅请各位传承人吃面，关注康宝、点赞、评论、转发本条动态，'
+                '评论区抽3位，一起吃面庆祝！'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            set(result['required_actions']),
+            {'follow', 'like', 'comment', 'forward'},
+        )
+
     def test_major_opus_summary_text_is_extracted_for_lottery_classification(self):
         item = {'modules': {'module_dynamic': {
             'desc': None,

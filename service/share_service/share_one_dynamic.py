@@ -1181,8 +1181,20 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             except Exception:
                 return False
         body_text = self._recover_opus_content_text(bro)
-        if not body_text and major.get('type') == 'MAJOR_TYPE_DRAW':
+        if not body_text:
+            # DYNAMIC_TYPE_DRAW / image cards often expose no desc in the
+            # detail API and their page markup may not match any of the
+            # opus selectors. Fall back to the full rendered dynamic text for
+            # every major type, then retry once on a fresh page load.
             try:
+                body_text = self.get_dynamic_text(bro)
+            except Exception:
+                body_text = ''
+        if not body_text and source_url:
+            try:
+                bro.get(source_url)
+                self.wait_page_ready(bro)
+                self._detail_page_opened = True
                 body_text = self.get_dynamic_text(bro)
             except Exception:
                 body_text = ''
@@ -1433,6 +1445,15 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             # Prize lists sometimes use "（1名）" quotas and say the winners
             # are randomly selected, without a 抽/送 verb next to each item.
             has_prize = bool(re.search(r'[（(]\d+名[）)]', normalized))
+        if not has_prize:
+            # Food/drink treat giveaways ("请/抽…吃面、喝奶茶") are real
+            # prizes even when no physical product noun appears.
+            has_prize = bool(re.search(
+                r'(?:请|抽|揪|送|赠)[^。！!；;\n]{0,30}'
+                r'(?:吃|喝)[^。！!；;\n]{0,20}'
+                r'(?:面|饭|餐|奶茶|咖啡|茶|饮料)',
+                normalized,
+            ))
         # Book titles are commonly written with 《》 after the draw verb and
         # often follow a sentence break, which the generic unit rule cannot
         # bridge. Keep the giveaway verb in the same expression so a book

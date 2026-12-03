@@ -1293,6 +1293,14 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 r'(?:关|转|赞|评)\s*[+＋&、,和与及]\s*藏',
                 favorite_scope,
             ))
+            # Emoji shorthand can encode four actions as
+            # "❤️+⭐️+💬+🐷"; the star is a real favorite action when it is
+            # directly joined to another engagement emoji.
+            or bool(re.search(
+                r'(?:❤️|💬|🐷|👍|🧱|🍎)\s*[+＋&、,和与及]\s*⭐️?|'
+                r'⭐️?\s*[+＋&、,和与及]\s*(?:❤️|💬|🐷|👍|🧱|🍎)',
+                favorite_scope,
+            ))
         )
         if has_three_lian:
             has_like = True
@@ -1516,8 +1524,9 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         # Do not forward when the post says the action belongs elsewhere or
         # must not be performed on this dynamic.
         if any(marker in normalized for marker in (
-            '不要转发动态', '不要转发', '禁止转发', '勿转发', '别转发',
-            '不要发在动态', '不要在动态',
+            '不要转发动态', '不要转发', '不需转发', '无需转发',
+            '不用转发', '不需要转发', '不要发在动态', '不要在动态',
+            '禁止转发', '勿转发', '别转发',
         )):
             result['required_actions'] = [
                 action for action in result.get('required_actions', [])

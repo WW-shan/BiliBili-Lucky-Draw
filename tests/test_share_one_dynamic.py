@@ -1712,6 +1712,33 @@ class ShareOneDynamicTests(unittest.TestCase):
             sorted(['follow', 'comment', 'like', 'forward']),
         )
 
+    def test_no_forward_instruction_removes_forward_action(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '抽一个价值399元小米手环10Pro，开奖日期：12月31日。'
+                '关注我+评论该动态，不需转发！'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertNotIn('forward', result['required_actions'])
+        self.assertIn('follow', result['required_actions'])
+        self.assertIn('comment', result['required_actions'])
+
+    def test_emoji_engagement_sequence_requires_favorite(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '傲风M6 3.0新品倒计时。'
+                '❤️+⭐️+💬+🐷 评论区聊聊本次新品你最喜欢哪一种质感，抽4位送傲风机械臂'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertIn('favorite', result['required_actions'])
+        self.assertIn('like', result['required_actions'])
+        self.assertIn('comment', result['required_actions'])
+        self.assertIn('follow', result['required_actions'])
+
     def test_warning_emoji_does_not_add_favorite_action(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (

@@ -89,7 +89,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         browser.get.assert_any_call('https://space.bilibili.com/35549700/dynamic')
         browser.get.assert_any_call('https://www.bilibili.com/opus/1264178958128119833')
 
-    def test_ambiguous_forward_state_stops_without_duplicate_post(self):
+    def test_ambiguous_forward_precheck_proceeds_once_then_marks_uncertain(self):
         browser = Mock()
         share = DynamicShareBase()
         with patch.object(share, 'wait_page_ready'), patch.object(
@@ -109,9 +109,36 @@ class ShareOneDynamicTests(unittest.TestCase):
                 lottery_end_time='2099-01-01 00:00:00',
                 required_actions=['forward'],
             )
-        click_share.assert_not_called()
+        click_share.assert_called_once()
+        self.assertTrue(share.forward_attempted)
         self.assertEqual(share.share_status, 3)
-        self.assertIn('未能确认', share.last_error)
+        self.assertIn('提交后状态未能确认', share.last_error)
+
+    def test_ambiguous_forward_precheck_can_be_confirmed_after_submit(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        with patch.object(share, 'wait_page_ready'), patch.object(
+            share, 'resolve_lottery_time'
+        ), patch.object(share, 'is_expired_dynamic', return_value=False), patch.object(
+            share, 'verify_official_lottery', return_value=(True, '')
+        ), patch.object(share, 'ensure_publish_cookie'), patch.object(
+            share, 'click_follow_all'
+        ), patch.object(share, 'click_like'), patch.object(
+            share, 'click_reserve'
+        ), patch.object(
+            share, 'is_already_forwarded', side_effect=[None, True]
+        ), patch.object(share, 'click_share') as click_share:
+            share.share_one(
+                browser, Mock(), 'https://www.bilibili.com/opus/1234567890123456789',
+                'share', 'comment',
+                lottery_end_time='2099-01-01 00:00:00',
+                lottery_kind='plain_text',
+                required_actions=['forward'],
+            )
+        click_share.assert_called_once()
+        self.assertTrue(share.forward_attempted)
+        self.assertEqual(share.share_status, 0)
+        self.assertIsNone(share.last_error)
 
     def test_like_must_be_confirmed_on_the_page(self):
         browser = Mock()
@@ -1698,6 +1725,20 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(result['confirmed'])
         self.assertIn('favorite', result['required_actions'])
 
+    def test_one_click_three_lian_requires_like_and_favorite_without_comment(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '和柴西聊了超多有意思的旅行奇遇，正该来杯大红袍歇歇脚～ '
+                '本期依旧揪1位小伙伴送《多新鲜呐》定制谦茶大红袍礼盒，'
+                '出门看风景，喝茶解乏超舒服！记得【关注 + 转发】参与，'
+                '别忘了一键三连哦！'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        actions = set(result['required_actions'])
+        self.assertEqual(actions, {'follow', 'like', 'favorite', 'forward'})
+
     def test_win_prize_wording_is_recognized_as_giveaway(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
@@ -1739,7 +1780,7 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertIn('comment', result['required_actions'])
         self.assertIn('follow', result['required_actions'])
 
-    def test_warning_emoji_does_not_add_favorite_action(self):
+    def test_warning_emoji_with_three_lian_requires_favorite_action(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
                 '【转发+评论】本动态：爱国者机箱（1名）\n'
@@ -1750,13 +1791,13 @@ class ShareOneDynamicTests(unittest.TestCase):
         ]}}}}
         result = DynamicShareBase.classify_lottery_item(item)
         self.assertTrue(result['confirmed'], result)
-        self.assertNotIn('favorite', result['required_actions'])
+        self.assertIn('favorite', result['required_actions'])
 
     def test_product_star_copy_does_not_add_favorite_action(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
                 '来京东购机赠YOYO钉扣表带套装哦~⭐ '
-                '关注+一键三连本条抽粉丝送OPPO数据线'
+                '关注+评论本条抽粉丝送OPPO数据线'
             )},
         ]}}}}
         result = DynamicShareBase.classify_lottery_item(item)
@@ -1970,6 +2011,31 @@ class ShareOneDynamicTests(unittest.TestCase):
         result = DynamicShareBase.classify_lottery_item(item)
         self.assertFalse(result['confirmed'])
         self.assertEqual(result['kind'], 'result_or_notice')
+
+    def test_collection_post_is_excluded_without_official_notice_call(self):
+        item = {'modules': {'module_dynamic': {
+            'desc': {'rich_text_nodes': [
+                {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                    '【官方抽奖合集】本专栏点赞到一百五的话会更新新的抽奖合集。'
+                    '【置顶抽奖】抽奖UP的名字和uid：【某UP】、【123456】，'
+                    '奖品是手机*1，开奖日期12.20。'
+                )},
+            ]},
+            'major': {'type': 'MAJOR_TYPE_OPUS'},
+        }}}
+        browser = Mock()
+        share = DynamicShareBase()
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+        share._page_text_with_comments = Mock(return_value='')
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/1277152888202723365'
+        )
+
+        self.assertFalse(result['confirmed'])
+        self.assertFalse(result['retryable'])
+        self.assertEqual(result['reason'], 'collection_or_ad')
+        browser.execute_async_script.assert_not_called()
 
     def test_incomplete_text_giveaway_checks_official_notice_before_review(self):
         browser = Mock()
@@ -3946,6 +4012,27 @@ class ShareOneDynamicTests(unittest.TestCase):
 
         share.clear_contenteditable.assert_called_once_with(browser, editor)
         editor.send_keys.assert_called_once_with('share content')
+
+    def test_share_retries_when_first_click_does_not_open_editor(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        share.wait_clickable_css = Mock(return_value=Mock())
+        editor = Mock()
+        editor.get_attribute.return_value = 'share content'
+        share.wait_css = Mock(side_effect=[TimeoutException('hydrating'), editor])
+        share.clear_contenteditable = Mock()
+        share.focus_contenteditable_start = Mock()
+        share.click_by_js = Mock()
+        share.find_share_publish_btn = Mock(return_value=Mock())
+        share.wait_share_success = Mock()
+
+        with patch('service.share_service.share_one_dynamic.random_sleep'), \
+                patch('service.share_service.share_one_dynamic.time.sleep'):
+            share.click_share(browser, Mock(), 'share content')
+
+        self.assertEqual(share.wait_css.call_count, 2)
+        self.assertEqual(share.wait_clickable_css.call_count, 2)
+        share.find_share_publish_btn.assert_called_once()
 
     def test_publish_success_survives_stale_modal_during_confirmation(self):
         browser = Mock()

@@ -457,12 +457,20 @@ class DynamicShareBase(object):
                 )
                 if already_forwarded:
                     mylogger.info("当前账号已转发，跳过转发")
-                elif already_forwarded is None:
-                    # The own-dynamic feed can be slow to render. Clicking
-                    # again would create a duplicate repost, so this action
-                    # remains incomplete and the outer layer re-verifies it.
-                    raise Exception("转发状态未能确认，稍后重试")
                 else:
+                    if already_forwarded is None:
+                        # The authoritative forward list can be rate-limited
+                        # and the own feed can omit old reposts.  A missing
+                        # pre-check is not proof of a previous forward: the
+                        # share_info table is the durable first-run guard and
+                        # forward_attempted below prevents a retry after any
+                        # uncertain submit.  Proceeding once is safer for
+                        # participation than blocking every valid campaign.
+                        mylogger.warning(
+                            '转发状态预检无法确认，按首次参与处理；'
+                            '若提交后仍无法确认将排除以避免重复：%s',
+                            lucky_dynamic_url,
+                        )
                     # Record that a submit was attempted before clicking.
                     # If the post-submit confirmation is ambiguous, the
                     # outer worker must not click the same post again.
@@ -1259,14 +1267,12 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             or '5️⃣连' in action_scope
             or '五连' in action_scope
         )
-        if (
-            ('点赞' in action_scope or '赞' in action_text)
-            and ('评论' in action_scope or '留言' in action_scope)
-            and ('转发' in action_scope or '转' in action_text)
-        ):
-            has_three_lian = True
-        else:
-            has_three_lian = '三连' in action_scope or '3️⃣连' in action_scope
+        # Only an explicit "三连/一键三连" means the Bilibili triple
+        # action (like + coin + favorite).  A post that separately mentions
+        # like, comment and forward must not gain a favorite requirement.
+        has_three_lian = (
+            '三连' in action_scope or '3️⃣连' in action_scope
+        )
         has_five_lian = '五连' in action_scope or '5️⃣连' in action_scope
         star_in_action_context = bool(re.search(
             r'(?:参与方式|参与条件|参与步骤)[^\n]{0,60}⭐\ufe0f?',
@@ -1303,9 +1309,12 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             ))
         )
         if has_three_lian:
+            # Bilibili's 一键三连 means like + coin + favorite, not
+            # like/comment/forward.  Coin is a scarce user asset and is not
+            # spent automatically, but the like and favorite actions are
+            # still required by the creator's rule.
             has_like = True
-            has_comment = True
-            has_forward = True
+            has_favorite = True
         if has_five_lian:
             has_follow = True
             has_like = True
@@ -2122,7 +2131,22 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         if not self._dynamic_item_text(item).strip():
             self._restore_draw_text_from_page(bro, item, lucky_dynamic_url)
         classification = self.classify_lottery_item(item)
-        if classification.get('kind') == 'manual_requirement':
+        classification_kind = classification.get('kind')
+        has_official_component = self._has_official_lottery_component(item)
+        # Collection/index posts and result announcements are not a single
+        # participable lottery.  They are also the main source of spurious
+        # api_code:-9999 responses: the official lottery notice endpoint only
+        # understands one interactive lottery, not a catalog page.  Exclude
+        # them as soon as the text classifier proves the type, before making
+        # any official-notice request.
+        if classification_kind in ('context_or_ad', 'result_or_notice') and not has_official_component:
+            return {
+                'confirmed': False,
+                'retryable': False,
+                'reason': classification.get('reason') or classification_kind,
+                'lottery_rule': classification,
+            }
+        if classification_kind == 'manual_requirement':
             return {
                 'confirmed': False,
                 'retryable': False,
@@ -2139,7 +2163,6 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 'reason': 'requires_coin',
                 'lottery_rule': classification,
             }
-        has_official_component = self._has_official_lottery_component(item)
         official_hint = self._has_official_lottery_hint(
             classification.get('text') or ''
         )
@@ -2362,6 +2385,53 @@ fetch(target, {credentials: 'include', signal: controller.signal})
     def click_by_js(self, bro, ele):
         bro.execute_script("arguments[0].scrollIntoView({block:'center'});", ele)
         bro.execute_script("arguments[0].click();", ele)
+
+    def _restore_dynamic_page(self, bro, url):
+        """Return to a dynamic page and wait until its SPA handlers are ready.
+
+        Verification walks the account's space feed, then navigates back to the
+        lottery post before clicking forward.  The driver uses
+        page_load_strategy=none, so bro.get() can return while the previous
+        document is still being replaced.  Clicking the toolbar in that window
+        finds the button but the Vue click handler is not attached yet, which
+        leaves the share dialog unopened and produced repeated
+        ``SHARE_EDITOR_CSS`` timeouts.  Wait for both the dynamic shell and a
+        settled document before returning.
+        """
+        try:
+            bro.get(url)
+        except Exception:
+            return False
+        target_id = self._dynamic_id_from_url(url)
+        if target_id and type(bro).__module__.startswith('selenium'):
+            try:
+                WebDriverWait(bro, 20).until(
+                    lambda driver: self._dynamic_id_from_url(
+                        getattr(driver, 'current_url', '') or ''
+                    ) == target_id
+                )
+            except Exception:
+                mylogger.warning('返回抽奖动态页后地址未切换到目标动态：%s', url)
+                return False
+        try:
+            self.wait_page_ready(bro, timeout=20)
+        except Exception:
+            # Let the caller retry; the page may still be usable after a
+            # transient timeout and a second click now has a chance to bind.
+            mylogger.warning('返回抽奖动态页后等待页面就绪超时：%s', url)
+            return False
+        if type(bro).__module__.startswith('selenium'):
+            try:
+                WebDriverWait(bro, 10).until(
+                    lambda driver: driver.execute_script(
+                        'return document.readyState'
+                    ) in ('interactive', 'complete')
+                )
+                # Give the SPA one short tick to attach the toolbar handlers.
+                time.sleep(0.8)
+            except Exception:
+                pass
+        return True
 
     def click_first_by_text(self, bro, texts, timeout=3):
         xpath = "//*[self::button or self::div or self::span or self::a][" + " or ".join(
@@ -3299,16 +3369,39 @@ return root ? root.getAttribute('data-params') : null;
     def has_current_user_comment(self, bro, expected_content=None):
         """Return whether the definitive comment state satisfies the action."""
         comments = self.wait_css(bro, 'bili-comments', timeout=20)
-        bro.execute_script(
-            "arguments[0].scrollIntoView({block: 'center'});", comments
-        )
-        self.comment_context = self.wait_for_comment_context(bro)
-        state = self.get_current_user_comments(
-            bro,
-            context=self.comment_context,
-            pages=20,
-            require_complete=False,
-        )
+        state = None
+        for attempt in range(3):
+            try:
+                bro.execute_script(
+                    "arguments[0].scrollIntoView({block: 'center'});", comments
+                )
+            except Exception:
+                try:
+                    comments = bro.find_element(By.CSS_SELECTOR, 'bili-comments')
+                    bro.execute_script(
+                        "arguments[0].scrollIntoView({block: 'center'});",
+                        comments,
+                    )
+                except Exception:
+                    pass
+            if not self.comment_context:
+                self.comment_context = self.wait_for_comment_context(
+                    bro, timeout=6
+                )
+            state = self.get_current_user_comments(
+                bro,
+                context=self.comment_context,
+                pages=20,
+                require_complete=False,
+            )
+            if state is not None:
+                break
+            if attempt < 2:
+                # The comment component is lazy-loaded and the read-only
+                # proxy occasionally races the page's own comment request.
+                # Re-scroll and retry before declaring the state unknown.
+                if type(bro).__module__.startswith('selenium'):
+                    time.sleep(1.5)
         if state is None:
             # For very large comment threads the bounded API snapshot is
             # intentionally incomplete. If the rendered comment component is
@@ -3663,10 +3756,7 @@ return root ? root.getAttribute('data-params') : null;
         if api_result is not None:
             # _find_forward_in_own_feed may navigate to the profile feed for
             # a reliable referer; restore the lottery page before any click.
-            try:
-                bro.get(original_url)
-            except Exception:
-                pass
+            self._restore_dynamic_page(bro, original_url)
         if api_result is True:
             return True
         if list_result is False:
@@ -3700,12 +3790,12 @@ return root ? root.getAttribute('data-params') : null;
                     html = card.get_attribute('outerHTML') or ''
                     text = (card.get_attribute('innerText') or card.text or '')
                     if any(value in html or value in text for value in wanted):
-                        bro.get(original_url)
+                        self._restore_dynamic_page(bro, original_url)
                         return True
                     for link in card.find_elements(By.TAG_NAME, 'a'):
                         href = link.get_attribute('href') or ''
                         if any(value in href for value in wanted):
-                            bro.get(original_url)
+                            self._restore_dynamic_page(bro, original_url)
                             return True
                 if not reloaded and time.monotonic() - started >= 12:
                     reloaded = True
@@ -3716,13 +3806,10 @@ return root ? root.getAttribute('data-params') : null;
                 bro.execute_script('window.scrollBy(0, 900)')
                 time.sleep(1.5)
             mylogger.warning('个人动态页未加载出目标动态，无法确认是否已转发')
-            bro.get(original_url)
+            self._restore_dynamic_page(bro, original_url)
             return None
         except Exception:
-            try:
-                bro.get(original_url)
-            except Exception:
-                pass
+            self._restore_dynamic_page(bro, original_url)
             return None
 
     def click_follow_all(self, bro, chains):
@@ -4146,9 +4233,51 @@ return walk(document);
         :return:
         """
         try:
-            share_btn = self.wait_clickable_css(bro, self.FORWARD_CSS)
-            self.click_by_js(bro, share_btn)
-            share_text = self.wait_css(bro, self.SHARE_EDITOR_CSS, timeout=10)
+            # The post page may have just been restored after own-feed
+            # verification.  Do not click a toolbar button that belongs to
+            # the space feed: with page_load_strategy=none the old document
+            # remains visible until the navigation commits, and its
+            # ``bili-dyn-action.forward`` buttons match the same selector.
+            if type(bro).__module__.startswith('selenium'):
+                expected_id = self._dynamic_id_from_url(
+                    getattr(self, 'share_url', '') or ''
+                )
+                current_id = self._dynamic_id_from_url(
+                    getattr(bro, 'current_url', '') or ''
+                )
+                if expected_id and current_id != expected_id:
+                    mylogger.warning(
+                        '分享前页面不是目标动态（当前=%s），重新打开：%s',
+                        getattr(bro, 'current_url', ''),
+                        self.share_url,
+                    )
+                    self._restore_dynamic_page(bro, self.share_url)
+                try:
+                    self.wait_page_ready(bro, timeout=15)
+                except Exception:
+                    mylogger.warning('分享前等待动态页面就绪超时，继续尝试点击分享')
+            share_text = None
+            last_share_error = None
+            for attempt in range(3):
+                try:
+                    share_btn = self.wait_clickable_css(
+                        bro, self.FORWARD_CSS, timeout=8
+                    )
+                    self.click_by_js(bro, share_btn)
+                    share_text = self.wait_css(
+                        bro, self.SHARE_EDITOR_CSS, timeout=6
+                    )
+                    break
+                except Exception as exc:
+                    last_share_error = exc
+                    if attempt < 2:
+                        mylogger.warning(
+                            '分享编辑框未出现，重试点击分享按钮（第 %s 次）',
+                            attempt + 1,
+                        )
+                        time.sleep(1)
+            if share_text is None:
+                raise last_share_error
             # A forward dialog can restore an old draft just like the comment
             # editor. Clear it and verify the final text before publishing.
             expected_text = self.normalize_comment_text(share_content)

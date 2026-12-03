@@ -140,6 +140,32 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(share.share_status, 0)
         self.assertIsNone(share.last_error)
 
+    def test_click_share_timeout_after_publish_is_uncertain_not_retryable(self):
+        browser = Mock()
+        share = DynamicShareBase()
+        with patch.object(share, 'wait_page_ready'), patch.object(
+            share, 'resolve_lottery_time'
+        ), patch.object(share, 'is_expired_dynamic', return_value=False), patch.object(
+            share, 'verify_official_lottery', return_value=(True, '')
+        ), patch.object(share, 'ensure_publish_cookie'), patch.object(
+            share, 'click_follow_all'
+        ), patch.object(share, 'click_like'), patch.object(
+            share, 'click_reserve'
+        ), patch.object(share, 'is_already_forwarded', return_value=False), patch.object(
+            share, 'click_share', side_effect=TimeoutException('modal did not appear')
+        ) as click_share:
+            share.share_one(
+                browser, Mock(), 'https://www.bilibili.com/opus/1234567890123456789',
+                'share', 'comment',
+                lottery_end_time='2099-01-01 00:00:00',
+                lottery_kind='plain_text',
+                required_actions=['forward'],
+            )
+        click_share.assert_called_once()
+        self.assertTrue(share.forward_attempted)
+        self.assertEqual(share.share_status, 3)
+        self.assertIn('提交后状态未能确认', share.last_error)
+
     def test_like_must_be_confirmed_on_the_page(self):
         browser = Mock()
         share = DynamicShareBase()

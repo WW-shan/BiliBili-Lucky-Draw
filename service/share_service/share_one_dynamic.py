@@ -475,7 +475,17 @@ class DynamicShareBase(object):
                     # If the post-submit confirmation is ambiguous, the
                     # outer worker must not click the same post again.
                     self.forward_attempted = True
-                    self.click_share(bro, chains, share_content)
+                    try:
+                        self.click_share(bro, chains, share_content)
+                    except Exception as exc:
+                        # Once 发布 was clicked, any failure to observe the
+                        # success modal is ambiguous: the repost may already
+                        # exist. Surface the uncertain-forward marker so the
+                        # outer layer excludes this URL instead of retrying
+                        # and creating a duplicate.
+                        raise Exception(
+                            "转发提交后状态未能确认，稍后重试"
+                        ) from exc
                     confirmed = self.is_already_forwarded(
                         bro, lucky_dynamic_url,
                         self.original_texts or getattr(self, 'original_dynamic_text', ''),

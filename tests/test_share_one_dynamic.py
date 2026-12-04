@@ -895,6 +895,37 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(restored)
         self.assertIn('评论区抽3位', DynamicShareBase._dynamic_item_text(item))
 
+    def test_game_preregistration_words_do_not_add_reserve_action(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '转发就有机会领。关注并转发本条动态，即有机会抽取耳机*1。'
+                '欢迎前往Steam和WeGame预约上岗！'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertNotIn('reserve', result['required_actions'])
+
+    def test_open_preregistration_words_do_not_add_reserve_action(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '关注并转发本条动态，我们会抽取5位用户送出周边。'
+                '新游戏现已开放预约！'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertNotIn('reserve', result['required_actions'])
+
+    def test_live_reservation_prompt_adds_reserve_action(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '直播预约：答题资格！预约有奖：答题资格！*1份。'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertIn('reserve', result['required_actions'])
+
     def test_food_treat_is_recognized_as_prize(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
@@ -2612,6 +2643,37 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(result['source'], 'official_notice')
         self.assertEqual(result['lottery_id'], '433288')
         browser.execute_async_script.assert_called_once()
+
+    def test_reserve_notice_with_need_post_zero_does_not_add_follow_or_forward(self):
+        browser = Mock()
+        browser.execute_async_script.return_value = {
+            'code': 0,
+            'message': '',
+            'lottery_id': '433700',
+            'lottery_time': 1798286400,
+            'status': 0,
+            'followed': False,
+            'reposted': False,
+            'participated': False,
+            'need_post': 0,
+            'lottery_feed_limit': 1,
+            'first_prize_cmt': '红包',
+        }
+        item = {'modules': {'module_dynamic': {
+            'desc': {'rich_text_nodes': [
+                {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '直播预约：答题资格！预约有奖：红包*1份。'},
+            ]},
+            'additional': {'reserve': {'rid': '5904662'}},
+        }}}
+        share = DynamicShareBase()
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/1275385582205272068', retries=1
+        )
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(result['lottery_rule']['required_actions'], ['reserve'])
 
     def test_official_notice_derives_actions_from_account_state(self):
         browser = Mock()

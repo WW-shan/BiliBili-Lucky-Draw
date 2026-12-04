@@ -1343,7 +1343,13 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             has_comment = True
             has_favorite = True
             has_forward = True
-        has_reserve = '预约' in action_scope
+        # Generic “预约” also appears in game pre-registration copy
+        # (“开放预约”, “Steam预约上岗”).  Only a live-reservation prompt is
+        # an executable reserve action.
+        has_reserve = bool(re.search(
+            r'(?:直播预约|预约有奖|点击预约|预约按钮|预约直播|预约活动|预约抽奖|预约参与|一键预约)',
+            action_scope,
+        ))
         has_coin = '投币' in action_scope
         if has_reserve:
             action = 'reserve'
@@ -2268,12 +2274,25 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                             required_actions.remove('follow')
                         if result.get('reposted') is True and 'forward' in required_actions:
                             required_actions.remove('forward')
-                        if 'followed' in result and result.get('followed') is not True:
-                            if 'follow' not in required_actions:
-                                required_actions.insert(0, 'follow')
-                        if 'reposted' in result and result.get('reposted') is not True:
-                            if 'forward' not in required_actions:
-                                required_actions.append('forward')
+                        try:
+                            need_post = int(result.get('need_post'))
+                        except (TypeError, ValueError):
+                            need_post = None
+                        # ``followed``/``reposted`` describe the account's
+                        # current state, not the activity's requirements.
+                        # The official reserve notice often returns
+                        # need_post=0 and reposted=false for a pure “预约有奖”
+                        # activity; blindly appending forward/follow there
+                        # created extra reposts and follows.  Only infer
+                        # those actions when the notice says a post is
+                        # actually required.
+                        if need_post != 0:
+                            if 'followed' in result and result.get('followed') is not True:
+                                if 'follow' not in required_actions:
+                                    required_actions.insert(0, 'follow')
+                            if 'reposted' in result and result.get('reposted') is not True:
+                                if 'forward' not in required_actions:
+                                    required_actions.append('forward')
                         official_rule = dict(classification) if isinstance(classification, dict) else {}
                         reserve_component = self._reserve_component(item)
                         official_rule.update({

@@ -53,6 +53,19 @@ class BiliLinkShareTests(unittest.TestCase):
         })
         self.assertEqual(texts, ['薄雪初积，轻揽冬辰 转发关注抽1个支架'])
 
+    def test_execution_rules_always_include_follow(self):
+        self.assertEqual(
+            BiliLinkShare._ensure_follow_required(None), ['follow']
+        )
+        self.assertEqual(
+            BiliLinkShare._ensure_follow_required(['comment']),
+            ['follow', 'comment'],
+        )
+        self.assertEqual(
+            BiliLinkShare._ensure_follow_required("['forward', 'like']"),
+            ['follow', 'forward', 'like'],
+        )
+
     def test_action_queue_reads_only_verified_ready_rows(self):
         service = BiliLinkShare.__new__(BiliLinkShare)
         service.user_id = '35549700'
@@ -261,7 +274,7 @@ class BiliLinkShareTests(unittest.TestCase):
             lottery_end_time='2026-11-25 20:00:00',
             lottery_kind='official',
             lottery_rule=None,
-            required_actions=None,
+            required_actions=['follow'],
             original_texts=[],
         )
         service.share_info_dao.insert_shareInfo.assert_called_once_with(dynamic)
@@ -366,7 +379,7 @@ class BiliLinkShareTests(unittest.TestCase):
         )
         self.assertEqual(
             dynamic.share_one.call_args.kwargs['required_actions'],
-            "['follow']",
+            ['follow'],
         )
 
     def test_risk_control_failure_stops_instead_of_being_silent(self):

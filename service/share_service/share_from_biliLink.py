@@ -83,6 +83,39 @@ class BiliLinkShare(object):
         )
 
     @staticmethod
+    def _ensure_follow_required(value):
+        """Ensure every executable lottery rule follows the UP.
+
+        Following is a baseline participation action: winners are contacted
+        through the UP's account. Older verified rules sometimes omitted it,
+        so normalize the rule here, immediately before execution, without
+        changing the text classifier's exact action semantics.
+        """
+        if isinstance(value, (list, tuple)):
+            actions = list(value)
+        elif isinstance(value, str):
+            text = value.strip()
+            if text in ('', 'None', 'null', '{}'):
+                return ['follow']
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                try:
+                    parsed = ast.literal_eval(text)
+                except Exception:
+                    return value
+            if not isinstance(parsed, (list, tuple)):
+                return value
+            actions = list(parsed)
+        elif value is None:
+            return ['follow']
+        else:
+            return value
+        if 'follow' not in actions:
+            actions.insert(0, 'follow')
+        return actions
+
+    @staticmethod
     def _parse_rule_payload(value):
         if isinstance(value, dict):
             return dict(value)
@@ -236,7 +269,7 @@ class BiliLinkShare(object):
                     lottery_end_time=data.get('lottery_end_time'),
                     lottery_kind=data.get('lottery_kind') or 'official',
                     lottery_rule=data.get('lottery_rule'),
-                    required_actions=data.get('required_actions'),
+                    required_actions=self._ensure_follow_required(data.get('required_actions')),
                     original_texts=self._rule_texts(data),
                 )
                 if dyn.last_error:
@@ -305,7 +338,7 @@ class BiliLinkShare(object):
                                 lottery_end_time=data.get('lottery_end_time'),
                                 lottery_kind=data.get('lottery_kind') or 'official',
                                 lottery_rule=data.get('lottery_rule'),
-                                required_actions=data.get('required_actions'),
+                                required_actions=self._ensure_follow_required(data.get('required_actions')),
                                 original_texts=self._rule_texts(data),
                             )
                             if not dyn.last_error:

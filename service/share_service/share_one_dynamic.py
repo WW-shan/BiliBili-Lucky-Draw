@@ -3416,6 +3416,40 @@ return root ? root.getAttribute('data-params') : null;
             return None
         return {'known': True, 'comments': collected}
 
+    def _visible_current_comment_matches(self, bro, comments, expected_content=None):
+        """Check the rendered comment list for this account's comment.
+
+        The comment API can return a "known" empty snapshot even while the
+        page visibly renders the account's own comment (mode=2 pagination
+        sometimes disagrees with the DOM). Treat the rendered list as the
+        final fallback so a successful comment is not mistaken for a failed
+        one and reposted.
+        """
+        try:
+            raw_text = comments.text
+        except Exception:
+            raw_text = None
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            try:
+                raw_text = comments.get_attribute('innerText')
+            except Exception:
+                raw_text = None
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            return False
+        try:
+            current_name = self.get_current_user_name(bro)
+        except Exception:
+            current_name = None
+        if not current_name:
+            return False
+        lines = [line.strip() for line in raw_text.splitlines()]
+        if not any(line == current_name for line in lines):
+            return False
+        if expected_content is None or not str(expected_content).strip():
+            return True
+        expected = self.normalize_comment_text(expected_content)
+        return bool(expected and expected in self.normalize_comment_text(raw_text))
+
     def has_current_user_comment(self, bro, expected_content=None):
         """Return whether the definitive comment state satisfies the action."""
         comments = self.wait_css(bro, 'bili-comments', timeout=20)
@@ -3458,23 +3492,18 @@ return root ? root.getAttribute('data-params') : null;
             # loaded and the current username is not present, allow the
             # precheck to proceed; the post-submit rpid check is still
             # mandatory and prevents false success.
-            try:
-                visible_text = str(comments.text or '')
-            except Exception:
-                visible_text = ''
+            if self._visible_current_comment_matches(
+                bro, comments, expected_content
+            ):
+                return True
             try:
                 current_name = self.get_current_user_name(bro)
             except Exception:
                 current_name = None
-            visible_has_name = bool(
-                current_name
-                and any(
-                    line.strip() == current_name
-                    for line in visible_text.splitlines()
-                )
-            )
-            if visible_has_name:
-                return True
+            try:
+                visible_text = comments.text if isinstance(comments.text, str) else ''
+            except Exception:
+                visible_text = ''
             if current_name and visible_text.strip():
                 mylogger.warning(
                     '评论状态无法确认，且当前用户名未出现在可见评论中：%s',
@@ -3485,6 +3514,12 @@ return root ? root.getAttribute('data-params') : null;
             return None
         own_comments = state.get('comments') or []
         if not own_comments:
+            # The API may hide the current comment while the rendered DOM
+            # already shows it. Check the DOM before declaring absence.
+            if self._visible_current_comment_matches(
+                bro, comments, expected_content
+            ):
+                return True
             self.comment_state_fallback_empty = True
             return False
         if expected_content is None:
@@ -3514,6 +3549,16 @@ return root ? root.getAttribute('data-params') : null;
                 continue
             if self.normalize_comment_text(comment.get('content')) == expected:
                 return True
+        # The API and the visible comment list can disagree during the first
+        # seconds after publishing. Use the rendered list as a fallback.
+        try:
+            comments = self.wait_css(bro, 'bili-comments', timeout=3)
+        except Exception:
+            comments = None
+        if comments is not None and self._visible_current_comment_matches(
+            bro, comments, expected_content
+        ):
+            return True
         return False
 
     @staticmethod

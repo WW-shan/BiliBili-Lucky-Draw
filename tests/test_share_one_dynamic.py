@@ -3658,6 +3658,40 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertFalse(share.comment_state_fallback_empty)
 
+    def test_comment_precheck_uses_visible_dom_when_api_snapshot_is_empty(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        comments = Mock()
+        comments.text = '其他用户\n梦与时光遇--\nNO. 057276\n那就继续努力\n6分钟前'
+        share.wait_css = Mock(return_value=comments)
+        share.get_comment_context = Mock(return_value={'oid': '1', 'type': '11'})
+        share.get_current_user_comments = Mock(return_value={
+            'known': True, 'comments': [],
+        })
+        share.get_current_user_name = Mock(return_value='梦与时光遇--')
+
+        result = share.has_current_user_comment(
+            Mock(), expected_content='那就继续努力'
+        )
+
+        self.assertTrue(result)
+        self.assertFalse(share.comment_state_fallback_empty)
+
+    def test_new_comment_visible_dom_fallback_finds_just_posted_text(self):
+        share = DynamicShareBase()
+        share.user_id = '35549700'
+        share.get_current_user_comments = Mock(return_value={
+            'known': True, 'comments': [],
+        })
+        comments = Mock()
+        comments.text = '其他用户\n梦与时光遇--\nNO. 057276\n新评论内容\n刚刚'
+        share.wait_css = Mock(return_value=comments)
+        share.get_current_user_name = Mock(return_value='梦与时光遇--')
+
+        self.assertTrue(share.has_new_current_user_comment(
+            Mock(), {'oid': '1', 'type': '11'}, set(), '新评论内容'
+        ))
+
     def test_comment_precheck_accepts_first_comment_on_large_thread(self):
         share = DynamicShareBase()
         share.user_id = '35549700'

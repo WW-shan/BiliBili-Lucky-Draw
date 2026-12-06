@@ -9,6 +9,7 @@ ROOT="/root/BiliBili-Lucky-Draw"
 SEL_URL="http://127.0.0.1:5555"
 LOCK="/tmp/bili-selenium-watchdog.lock"
 LOG="/var/log/bili-selenium-watchdog.log"
+RESTART_STAMP="/tmp/bili-selenium-watchdog.last_restart"
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
@@ -22,11 +23,31 @@ log() {
 restart_grid() {
   log "restarting bili-selenium: $1"
   (cd "$ROOT" && docker compose restart bili-selenium >/dev/null 2>&1)
-  sleep 8
+  date +%s > "$RESTART_STAMP"
+  sleep 10
 }
 
-if ! status_json=$(curl -fsS --max-time 8 "$SEL_URL/status" 2>/dev/null); then
-  restart_grid "status endpoint unavailable"
+# Do not fight Docker while a previous restart is still booting.
+if [ -f "$RESTART_STAMP" ]; then
+  last_restart=$(cat "$RESTART_STAMP" 2>/dev/null || echo 0)
+  now=$(date +%s)
+  if [ "$last_restart" -gt 0 ] 2>/dev/null && [ $((now - last_restart)) -lt 120 ]; then
+    exit 0
+  fi
+fi
+
+get_status() {
+  for _ in 1 2 3; do
+    if curl -fsS --max-time 8 "$SEL_URL/status" 2>/dev/null; then
+      return 0
+    fi
+    sleep 4
+  done
+  return 1
+}
+
+if ! status_json=$(get_status); then
+  restart_grid "status endpoint unavailable after retries"
   exit 0
 fi
 
@@ -43,7 +64,9 @@ try:
             # Ignore the Selenium short-lived reserved placeholder. It has a
             # session id but no capabilities and /url legitimately returns 404
             # while the real browser session is being allocated.
-            if sid and caps:
+            if sid and sid != "reserved" and caps and (
+                caps.get("chrome") or caps.get("se:cdp")
+            ):
                 print(sid)
                 break
 except Exception:
@@ -83,8 +106,8 @@ done
 # A normal worker can quit between the initial status read and our probes.
 # Re-read the slot before restarting: if the session disappeared or changed,
 # this was a normal close, not a stuck session.
-if ! latest_status=$(curl -fsS --max-time 8 "$SEL_URL/status" 2>/dev/null); then
-  restart_grid "status endpoint unavailable during final check"
+if ! latest_status=$(get_status); then
+  log "status unavailable during final check; not restarting"
   exit 0
 fi
 current_session_id=$(get_session_id "$latest_status")

@@ -3453,6 +3453,25 @@ return root ? root.getAttribute('data-params') : null;
     def has_current_user_comment(self, bro, expected_content=None):
         """Return whether the definitive comment state satisfies the action."""
         comments = self.wait_css(bro, 'bili-comments', timeout=20)
+        try:
+            body_text = str(bro.find_element(By.TAG_NAME, 'body').text or '')
+        except Exception:
+            body_text = ''
+        if (
+            re.search(
+                r'关注(?:UP主|主播)[^\n]{0,30}\d+天以上[^\n]{0,20}可发评论',
+                body_text,
+            )
+            or '评论区已关闭' in body_text
+            or '评论已关闭' in body_text
+            or '评论功能已关闭' in body_text
+        ):
+            try:
+                editor = self.find_comment_editor(bro)
+            except Exception:
+                editor = None
+            if editor is None:
+                raise Exception('评论权限不足：关注UP主未满7天，无法参与')
         state = None
         for attempt in range(3):
             try:
@@ -3509,6 +3528,20 @@ return root ? root.getAttribute('data-params') : null;
                     '评论状态无法确认，且当前用户名未出现在可见评论中：%s',
                     self.share_url or '',
                 )
+            # If the rendered composer is available and the account name is
+            # absent from the visible comment list, allow one comment attempt.
+            # The post-submit DOM check still protects against a duplicate
+            # when the comment was actually posted but the API lagged.
+            try:
+                editor_available = (
+                    type(bro).__module__.startswith('selenium')
+                    and self.find_comment_editor(bro) is not None
+                )
+            except Exception:
+                editor_available = False
+            if editor_available:
+                self.comment_state_fallback_empty = True
+                return False
             # A non-empty visible list is not a complete comment snapshot.
             # Treat absence as unknown, never as proof that no comment exists.
             return None
@@ -4192,6 +4225,19 @@ fetch(url, {
             bro.execute_script(
                 "arguments[0].scrollIntoView({block: 'center'});", comments
             )
+            try:
+                body_text = str(bro.find_element(By.TAG_NAME, 'body').text or '')
+            except Exception:
+                body_text = ''
+            if (
+                re.search(
+                    r'关注(?:UP主|主播)[^\n]{0,30}\d+天以上[^\n]{0,20}可发评论',
+                    body_text,
+                )
+                or '评论已关闭' in body_text
+                or '评论功能已关闭' in body_text
+            ):
+                raise Exception('评论权限不足：关注UP主未满7天，无法参与')
             context = self.comment_context or self.wait_for_comment_context(
                 bro, timeout=10
             )

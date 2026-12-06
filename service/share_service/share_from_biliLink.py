@@ -63,6 +63,7 @@ class BiliLinkShare(object):
         return any(marker in text for marker in (
             'code=22002', '因对方隐私设置', '你还不能关注',
             '黑名单用户无法关注', '用户不存在', '源动态禁止转发',
+            '评论权限不足', '评论区已关闭', '评论已关闭', '评论功能已关闭',
         ))
 
     @staticmethod

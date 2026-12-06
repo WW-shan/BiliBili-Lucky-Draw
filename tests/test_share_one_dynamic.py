@@ -3692,6 +3692,18 @@ class ShareOneDynamicTests(unittest.TestCase):
             Mock(), {'oid': '1', 'type': '11'}, set(), '新评论内容'
         ))
 
+    def test_follower_age_comment_restriction_stops_retries(self):
+        share = DynamicShareBase()
+        browser = Mock()
+        comments = Mock()
+        body = Mock()
+        body.text = '评论区\n关注UP主7天以上的人可发评论'
+        share.wait_css = Mock(return_value=comments)
+        browser.find_element.return_value = body
+
+        with self.assertRaisesRegex(Exception, '评论权限不足'):
+            share.commit_comment(browser, Mock(), '测试评论')
+
     def test_comment_precheck_accepts_first_comment_on_large_thread(self):
         share = DynamicShareBase()
         share.user_id = '35549700'

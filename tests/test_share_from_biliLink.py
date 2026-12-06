@@ -66,6 +66,14 @@ class BiliLinkShareTests(unittest.TestCase):
             ['follow', 'forward', 'like'],
         )
 
+    def test_comment_permission_restriction_is_non_retryable(self):
+        self.assertTrue(BiliLinkShare._is_non_retryable_action_failure(
+            '评论权限不足：关注UP主未满7天，无法参与'
+        ))
+        self.assertTrue(BiliLinkShare._is_non_retryable_action_failure(
+            '评论区已关闭'
+        ))
+
     def test_action_queue_reads_only_verified_ready_rows(self):
         service = BiliLinkShare.__new__(BiliLinkShare)
         service.user_id = '35549700'

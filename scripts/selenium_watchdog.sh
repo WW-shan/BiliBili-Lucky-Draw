@@ -39,7 +39,7 @@ try:
             session = slot.get("session") or {}
             sid = session.get("sessionId")
             caps = session.get("capabilities") or {}
-            # Ignore Selenium's short-lived "reserved" placeholder. It has a
+            # Ignore the Selenium short-lived "reserved" placeholder. It has a
             # session id but no capabilities and /url legitimately returns 404
             # while the real browser session is being allocated.
             if sid and caps:

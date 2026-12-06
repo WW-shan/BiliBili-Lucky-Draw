@@ -36,8 +36,13 @@ try:
     data = json.load(sys.stdin)
     for node in data.get("value", {}).get("nodes", []):
         for slot in node.get("slots", []):
-            sid = (slot.get("session") or {}).get("sessionId")
-            if sid:
+            session = slot.get("session") or {}
+            sid = session.get("sessionId")
+            caps = session.get("capabilities") or {}
+            # Ignore Selenium's short-lived "reserved" placeholder. It has a
+            # session id but no capabilities and /url legitimately returns 404
+            # while the real browser session is being allocated.
+            if sid and caps:
                 print(sid)
                 break
 except Exception:

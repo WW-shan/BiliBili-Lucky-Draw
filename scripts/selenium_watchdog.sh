@@ -30,7 +30,8 @@ if ! status_json=$(curl -fsS --max-time 8 "$SEL_URL/status" 2>/dev/null); then
   exit 0
 fi
 
-session_id=$(printf '%s' "$status_json" | python3 -c '
+get_session_id() {
+  printf '%s' "$1" | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -39,7 +40,7 @@ try:
             session = slot.get("session") or {}
             sid = session.get("sessionId")
             caps = session.get("capabilities") or {}
-            # Ignore the Selenium short-lived "reserved" placeholder. It has a
+            # Ignore the Selenium short-lived reserved placeholder. It has a
             # session id but no capabilities and /url legitimately returns 404
             # while the real browser session is being allocated.
             if sid and caps:
@@ -47,7 +48,10 @@ try:
                 break
 except Exception:
     pass
-' | head -1)
+' | head -1
+}
+
+session_id=$(get_session_id "$status_json")
 
 if [ -z "$session_id" ]; then
   exit 0
@@ -76,4 +80,15 @@ except Exception:
   fi
 done
 
+# A normal worker can quit between the initial status read and our probes.
+# Re-read the slot before restarting: if the session disappeared or changed,
+# this was a normal close, not a stuck session.
+if ! latest_status=$(curl -fsS --max-time 8 "$SEL_URL/status" 2>/dev/null); then
+  restart_grid "status endpoint unavailable during final check"
+  exit 0
+fi
+current_session_id=$(get_session_id "$latest_status")
+if [ -z "$current_session_id" ] || [ "$current_session_id" != "$session_id" ]; then
+  exit 0
+fi
 restart_grid "session $session_id failed two liveness probes (last http=$code)"

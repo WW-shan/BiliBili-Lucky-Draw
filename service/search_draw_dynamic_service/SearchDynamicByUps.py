@@ -1185,13 +1185,14 @@ class SearchDynamicByUps(object):
         self.count += cnt
         self.search_note += note + ':' + str(cnt) + ';  '
 
-    def init_search(self):
+    def init_search(self, proxy_url=None):
         browser = None
         try:
             self.refresh_tobili_catalog_safely()
-            browser, chains = init_webdriver(
-                proxy_url=globals.verification_proxy_url or None
-            )
+            # Direct discovery is the default. The verification proxy is a
+            # fallback because it can itself be risk-controlled; using it for
+            # every hourly feed scan caused repeated HTML-412 challenges.
+            browser, chains = init_webdriver(proxy_url=proxy_url)
             LoginService(browser, chains, self.user_id).login_by_cookie()
             configured_sources = globals.ups or []
             mylogger.info(

@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, patch, call
 
 from service.bilibili_errors import BilibiliVerificationRequired
 from utils import globals
@@ -79,6 +79,24 @@ class MainWorkflowTests(unittest.TestCase):
             main.run_pipeline_iteration()
 
         self.assertEqual(events, ['verify', 'share', 'discover'])
+
+    def test_discovery_falls_back_to_proxy_after_direct_verification(self):
+        with patch.object(
+            main,
+            'get_queue_counts',
+            return_value={'ready': 0, 'pending': 0},
+        ), patch('main.SearchDynamicByUps') as scanner, patch.object(
+            main.globals, 'verification_proxy_url', 'http://proxy:7897'
+        ):
+            scanner.return_value.init_search.side_effect = [
+                BilibiliVerificationRequired('direct 412'), None,
+            ]
+            main.run_pipeline_iteration()
+
+        self.assertEqual(
+            scanner.return_value.init_search.call_args_list,
+            [call(), call(proxy_url='http://proxy:7897')],
+        )
 
     def test_pipeline_discovers_when_both_queues_are_empty(self):
         with patch.object(main, 'get_queue_counts', return_value={'ready': 0, 'pending': 0}), patch(

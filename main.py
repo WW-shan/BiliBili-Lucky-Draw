@@ -70,7 +70,19 @@ def run_actions():
 def run_discovery():
     if not globals.ups:
         raise RuntimeError('没有配置 ups 订阅源，本轮不执行发现。')
-    return SearchDynamicByUps(globals.my_user_id).init_search()
+    try:
+        return SearchDynamicByUps(globals.my_user_id).init_search()
+    except BilibiliVerificationRequired as direct_error:
+        proxy_url = str(getattr(globals, 'verification_proxy_url', '') or '').strip()
+        if not proxy_url:
+            raise
+        mylogger.warning(
+            '直连发现触发B站风控，改用验证代理重试本轮发现：%s',
+            direct_error,
+        )
+        return SearchDynamicByUps(globals.my_user_id).init_search(
+            proxy_url=proxy_url
+        )
 
 
 def _share_ready_queue():

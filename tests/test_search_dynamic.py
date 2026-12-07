@@ -951,9 +951,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
 
         search_up.assert_called_once_with(browser, '100680137')
         login.assert_called_once()
-        webdriver.assert_called_once_with(
-            proxy_url=globals.verification_proxy_url or None
-        )
+        webdriver.assert_called_once_with(proxy_url=None)
         self.assertEqual(events, ['login', 'scan'])
         browser.quit.assert_called_once()
 

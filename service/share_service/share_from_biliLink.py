@@ -244,7 +244,7 @@ class BiliLinkShare(object):
             datas = self._dedupe_ready_links(filtered_datas)
             if not datas:
                 mylogger.info('本轮没有现代动态ID，跳过登录与执行')
-                return
+                return 0
 
             if self.owns_browser and self.bro is None:
                 self.bro, self.chains = init_webdriver()
@@ -460,6 +460,7 @@ class BiliLinkShare(object):
                 self._release_browser(self.bro)
                 self.bro = None
                 self.chains = None
+        return success_share_cnt
 
     @staticmethod
     def _is_selenium_unavailable(error):

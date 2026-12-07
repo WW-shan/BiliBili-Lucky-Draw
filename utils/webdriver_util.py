@@ -68,6 +68,19 @@ def local_driver():
     return bro, chains
 
 
+def is_selenium_connectivity_error(error):
+    """True when Selenium was unreachable rather than holding a stuck slot."""
+    text = str(error or '').lower()
+    return any(marker in text for marker in (
+        'connection refused',
+        'name resolution',
+        'connection aborted',
+        'remote disconnected',
+        'max retries exceeded',
+        'newconnectionerror',
+    ))
+
+
 def online_driver(proxy_url=None):
     """
         初始化Selenium信息———— 此版本用于生成Cookie，所以浏览器去掉无头模式
@@ -95,6 +108,13 @@ def online_driver(proxy_url=None):
             options=chrome_options
         )
     except Exception as exc:
+        # A booting or briefly unreachable Selenium container is not a stuck
+        # session. Requesting a restart here creates a boot/kill loop: the
+        # worker connects while the grid is still starting, fails, and the
+        # watchdog restarts it again. Only recover when the endpoint answered
+        # but the single-session slot is stuck.
+        if is_selenium_connectivity_error(exc):
+            raise
         # Selenium reserves the single node slot while a session request is
         # pending. A timed-out request can leave that slot stuck, causing every
         # following browser task to fail until the whole grid is restarted.

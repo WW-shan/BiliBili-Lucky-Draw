@@ -20,15 +20,21 @@ class MultiUsersShareService(object):
 
 
     def do_multi_uses_share(self):
+        success_count = 0
         try:
             users = self.get_multi_uses()
             for user in users:
                 mylogger.info('用户: ' + user + '开始转发动态.')
-                BiliLinkShare(user).do_share_by_links()
+                success_count += int(
+                    BiliLinkShare(user).do_share_by_links() or 0
+                )
         except (BilibiliAuthenticationRequired, BilibiliVerificationRequired):
             raise
         except Exception as e:
+            if BiliLinkShare._is_selenium_unavailable(e):
+                raise
             mylogger.error("[do_multi_uses_share 多用户模式转发动态 出错 %s]" % e, exc_info=True)
+        return success_count
 
     def get_multi_uses(self):
         users = globals.multi_users

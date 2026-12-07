@@ -105,6 +105,23 @@ class WebDriverOptionsTests(unittest.TestCase):
 
         cleanup.assert_called_once_with()
 
+    @patch('utils.webdriver_util.request_selenium_restart')
+    @patch('utils.webdriver_util.cleanup_stale_selenium_sessions')
+    @patch('utils.webdriver_util.webdriver.Remote')
+    def test_selenium_connectivity_failure_does_not_restart_booting_grid(
+        self, remote, cleanup, restart
+    ):
+        remote.side_effect = RuntimeError(
+            'HTTPConnectionPool(host=bili-selenium, port=4444): '
+            'Connection refused'
+        )
+
+        with self.assertRaises(RuntimeError):
+            online_driver()
+
+        cleanup.assert_not_called()
+        restart.assert_not_called()
+
     @patch('utils.webdriver_util.cleanup_stale_selenium_sessions', return_value=0)
     @patch('utils.webdriver_util.webdriver.Remote')
     def test_session_creation_failure_requests_watchdog_restart(

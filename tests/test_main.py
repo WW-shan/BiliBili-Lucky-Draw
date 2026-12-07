@@ -44,7 +44,7 @@ class MainWorkflowTests(unittest.TestCase):
         ) as verifier, patch(
             'main.SearchDynamicByUps'
         ) as scanner:
-            share_service.return_value.do_multi_uses_share.side_effect = lambda: events.append('share')
+            share_service.return_value.do_multi_uses_share.side_effect = lambda: (events.append('share') or 1)
             verifier.return_value.verify_pending.side_effect = lambda *args: (
                 events.append('verify') or {'checked': 1, 'confirmed': 0, 'excluded': 0, 'expired': 0}
             )
@@ -70,7 +70,7 @@ class MainWorkflowTests(unittest.TestCase):
         ) as verifier, patch(
             'main.SearchDynamicByUps'
         ) as scanner:
-            share_service.return_value.do_multi_uses_share.side_effect = lambda: events.append('share')
+            share_service.return_value.do_multi_uses_share.side_effect = lambda: (events.append('share') or 1)
             verifier.return_value.verify_pending.side_effect = lambda *args: (
                 events.append('verify') or {'checked': 1, 'confirmed': 0, 'excluded': 0, 'expired': 0}
             )
@@ -179,6 +179,19 @@ class MainWorkflowTests(unittest.TestCase):
             self.assertTrue(main.run_pipeline_iteration())
 
         self.assertEqual(scanner.return_value.init_search.call_count, 2)
+
+    def test_failed_ready_share_is_not_reported_as_progress(self):
+        counts = iter([
+            {'ready': 2, 'pending': 0},
+            {'ready': 2, 'pending': 0},
+        ])
+        with patch.object(
+            main, 'get_queue_counts', side_effect=lambda: next(counts)
+        ), patch('main.MultiUsersShareService') as share_service, patch.object(
+            main, '_discovery_due', return_value=False
+        ):
+            share_service.return_value.do_multi_uses_share.return_value = 0
+            self.assertFalse(main.run_pipeline_iteration())
 
     def test_pipeline_reports_no_progress_when_only_cooling_rows_remain(self):
         counts = iter([

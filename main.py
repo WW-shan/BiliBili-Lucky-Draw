@@ -86,7 +86,7 @@ def run_discovery():
 
 
 def _share_ready_queue():
-    MultiUsersShareService().do_multi_uses_share()
+    return MultiUsersShareService().do_multi_uses_share()
 
 
 def run_pipeline_iteration():
@@ -96,8 +96,7 @@ def run_pipeline_iteration():
     progressed = False
 
     if ready:
-        _share_ready_queue()
-        progressed = True
+        progressed = bool(_share_ready_queue())
 
     counts = get_queue_counts()
     pending = counts.get('pending', 0)
@@ -119,8 +118,7 @@ def run_pipeline_iteration():
         )
         # Newly-confirmed rows must be executed immediately, not on a timer.
         if (get_queue_counts().get('ready') or 0):
-            _share_ready_queue()
-            progressed = True
+            progressed = bool(_share_ready_queue()) or progressed
 
     # An endless backlog of retries must not prevent discovery of new work.
     if _discovery_due():

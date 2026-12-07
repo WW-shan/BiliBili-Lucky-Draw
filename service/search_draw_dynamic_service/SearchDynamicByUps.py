@@ -120,6 +120,17 @@ class SearchDynamicByUps(object):
     )
     FEED_API_RETRY_ATTEMPTS = 3
     FEED_API_RETRY_BASE_SECONDS = 4
+    TOPIC_API_TEMPLATE = (
+        'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/topic'
+        '?topic_id=%s&sort_by=3&offset=%s&page_size=%s'
+        '&features=itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard'
+        '&web_location=333.1035'
+    )
+    TOPIC_NAMES = {'12031': '互动抽奖话题'}
+    TOPIC_PAGE_LIMIT = 2
+    TOPIC_TEXT_SKIP_KEYS = frozenset({
+        'avatar', 'decorate', 'badge', 'like_icon', 'jump_url', 'resource',
+    })
     SPACE_VIDEO_API = (
         'https://api.bilibili.com/x/space/arc/search'
         '?mid=%s&pn=1&ps=2&order=pubdate'
@@ -882,7 +893,7 @@ class SearchDynamicByUps(object):
 
             item_type = str(item.get('type') or '')
             major_type = str(item.get('major_type') or '')
-            has_draw = bool(item.get('has_draw'))
+            has_draw = bool(item.get('has_draw')) or item_type == 'DYNAMIC_TYPE_DRAW'
             source_is_forward = item_type == 'DYNAMIC_TYPE_FORWARD'
             if item_type == 'DYNAMIC_TYPE_FORWARD':
                 if not allow_forward:
@@ -1162,6 +1173,118 @@ class SearchDynamicByUps(object):
         links.extend(entry['url'] for entry in direct_entries)
         self.dynLinks_to_db(links, remove_query_string(base_url), note)
 
+    @classmethod
+    def _collect_topic_text(cls, value, out, depth=0):
+        """Collect visible text from topic-card modules like the feed script."""
+        if depth > 6:
+            return
+        if isinstance(value, str):
+            text = value.strip()
+            if text:
+                out.append(text)
+            return
+        if isinstance(value, list):
+            for item in value[:30]:
+                cls._collect_topic_text(item, out, depth + 1)
+            return
+        if not isinstance(value, dict):
+            return
+        for key, child in value.items():
+            if key in cls.TOPIC_TEXT_SKIP_KEYS:
+                continue
+            cls._collect_topic_text(child, out, depth + 1)
+
+    @classmethod
+    def topic_card_to_feed_item(cls, item):
+        """Normalize a topic-card item into the space-feed snapshot shape."""
+        if not isinstance(item, dict):
+            return {}
+        modules = item.get('modules') or {}
+        author = modules.get('module_author') or {}
+        dynamic = modules.get('module_dynamic') or {}
+        major = dynamic.get('major') or {}
+        original = item.get('orig') or {}
+        original_modules = original.get('modules') or {}
+        original_author = original_modules.get('module_author') or {}
+        original_dynamic = original_modules.get('module_dynamic') or {}
+        original_major = original_dynamic.get('major') or {}
+        texts = []
+        cls._collect_topic_text(dynamic, texts)
+        if original:
+            cls._collect_topic_text(original_dynamic, texts)
+        item_type = str(item.get('type') or '')
+        return {
+            'id': str(item.get('id_str') or item.get('id') or ''),
+            'type': item_type,
+            'author': author.get('name') or '',
+            'pub_ts': author.get('pub_ts'),
+            'text': ' '.join(dict.fromkeys(texts))[:1600],
+            'major_type': major.get('type') or '',
+            # Topic cards frequently strip major.draw even for
+            # DYNAMIC_TYPE_DRAW posts. The card type itself is authoritative.
+            'has_draw': bool(major.get('draw')) or item_type == 'DYNAMIC_TYPE_DRAW',
+            'orig_id': str(original.get('id_str') or original.get('id') or ''),
+            'orig_type': original.get('type') or '',
+            'orig_pub_ts': original_author.get('pub_ts'),
+            'orig_major_type': original_major.get('type') or '',
+            'orig_has_draw': bool(original_major.get('draw')),
+        }
+
+    def search_topic_feed(self, browser, topic_id):
+        """Scan one Bilibili topic feed for single-post lottery cards."""
+        topic_id = str(topic_id or '').strip()
+        if not topic_id.isdigit():
+            return
+        note = self.TOPIC_NAMES.get(topic_id, '话题' + topic_id)
+        source = 'https://www.bilibili.com/v/topic/detail/?topic_id=' + topic_id
+        links = []
+        offset = ''
+        for page in range(max(1, int(self.TOPIC_PAGE_LIMIT))):
+            endpoint = self.TOPIC_API_TEMPLATE % (topic_id, offset, 20)
+            payload = self.fetch_json(browser, endpoint)
+            if not isinstance(payload, dict) or payload.get('code') != 0:
+                code = (payload or {}).get('code') if isinstance(payload, dict) else None
+                self.raise_for_risk_control_code(code, 'topic feed')
+                mylogger.warning(
+                    '话题动态接口异常 %s 第%s页：code=%s',
+                    note, page + 1, code,
+                )
+                break
+            card_list = ((payload.get('data') or {}).get('topic_card_list') or {})
+            cards = card_list.get('items') or []
+            snapshot_items = []
+            for card in cards:
+                raw_item = card.get('dynamic_card_item') if isinstance(card, dict) else None
+                snapshot_items.append(
+                    self.topic_card_to_feed_item(raw_item or card)
+                )
+            entries = self.select_feed_giveaway_entries(
+                {'items': snapshot_items},
+                allow_direct_draw=True,
+                allow_forward=False,
+            )
+            links.extend(
+                entry['url'] for entry in entries if entry.get('kind') == 'direct'
+            )
+            next_offset = str(card_list.get('offset') or '')
+            if (
+                not card_list.get('has_more')
+                or not next_offset
+                or next_offset == offset
+            ):
+                break
+            offset = next_offset
+            time.sleep(1)
+        unique_links = []
+        for link in links:
+            self.append_unique_link(unique_links, link)
+        self.dynLinks_to_db(unique_links, source, note)
+
+    def search_topic_feeds(self, browser):
+        """Scan configured topic feeds; this is independent of UP sources."""
+        for topic_id in getattr(globals, 'topic_ids', ('12031',)):
+            self.search_topic_feed(browser, topic_id)
+
     def normalize_up_source(self, item):
         value = str(item or '').strip()
         if not value:
@@ -1260,6 +1383,16 @@ class SearchDynamicByUps(object):
                         exc,
                         exc_info=True,
                     )
+            try:
+                self.search_topic_feeds(browser)
+            except BilibiliVerificationRequired:
+                raise
+            except Exception as exc:
+                mylogger.error(
+                    '话题抽奖源扫描失败，继续使用已完成的来源：%s',
+                    exc,
+                    exc_info=True,
+                )
             self.search_note += (
                 '详情页缓存跳过:' + str(self.scan_cache_skip_count)
                 + '; 详情页失败冷却跳过:' + str(self.scan_cache_retry_skip_count)

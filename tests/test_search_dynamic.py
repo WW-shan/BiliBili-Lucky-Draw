@@ -960,6 +960,8 @@ class SearchDynamicRegressionTests(unittest.TestCase):
             'search_configured_up',
             side_effect=[RuntimeError('source timeout'), None],
         ) as search_up, patch.object(
+            scanner, 'search_topic_feeds'
+        ), patch.object(
             globals, 'ups', ['100680137', '226257459']
         ), patch.object(globals, 'tobili_catalog_enabled', False):
             scanner.init_search()
@@ -986,7 +988,9 @@ class SearchDynamicRegressionTests(unittest.TestCase):
             scanner,
             'search_configured_up',
             side_effect=lambda *args: events.append('scan'),
-        ) as search_up, patch(
+        ) as search_up, patch.object(
+            scanner, 'search_topic_feeds'
+        ), patch(
             'service.login_service.login_service.LoginService.login_by_cookie'
         ) as login, patch.object(globals, 'tobili_catalog_enabled', False):
             login.side_effect = lambda *args: events.append('login')
@@ -999,6 +1003,88 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         self.assertEqual(events, ['login', 'scan'])
         browser.quit.assert_called_once()
 
+
+    def test_topic_card_marks_draw_type_even_without_major_draw(self):
+        now = int(datetime.now().timestamp())
+        card = {
+            'id_str': '1278976922158628865',
+            'type': 'DYNAMIC_TYPE_DRAW',
+            'modules': {
+                'module_author': {'name': '墨将', 'pub_ts': now},
+                'module_dynamic': {
+                    'major': {'type': 'MAJOR_TYPE_OPUS', 'draw': None},
+                },
+            },
+        }
+
+        item = SearchDynamicByUps.topic_card_to_feed_item(card)
+        entries = SearchDynamicByUps.select_feed_giveaway_entries(
+            {'items': [item]},
+            allow_direct_draw=True,
+            allow_forward=False,
+        )
+
+        self.assertTrue(item['has_draw'])
+        self.assertEqual(
+            [entry['url'] for entry in entries],
+            ['https://www.bilibili.com/opus/1278976922158628865'],
+        )
+
+    def test_topic_feed_scans_direct_draw_cards_across_pages(self):
+        now = int(datetime.now().timestamp())
+
+        def card(item_id, name):
+            return {
+                'dynamic_card_item': {
+                    'id_str': item_id,
+                    'type': 'DYNAMIC_TYPE_DRAW',
+                    'modules': {
+                        'module_author': {'name': name, 'pub_ts': now},
+                        'module_dynamic': {'major': {'type': 'MAJOR_TYPE_OPUS'}},
+                    },
+                }
+            }
+
+        scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)
+        scanner.count = 0
+        scanner.search_note = ''
+        scanner.fetch_json = Mock(side_effect=[
+            {'code': 0, 'data': {'topic_card_list': {
+                'items': [
+                    card('1278976922158628865', '墨将'),
+                    {'dynamic_card_item': {
+                        'id_str': '1279030703776858151',
+                        'type': 'DYNAMIC_TYPE_AV',
+                        'modules': {
+                            'module_author': {'name': '视频UP', 'pub_ts': now},
+                            'module_dynamic': {},
+                        },
+                    }},
+                ],
+                'has_more': True,
+                'offset': 'next-page',
+            }}},
+            {'code': 0, 'data': {'topic_card_list': {
+                'items': [card('1278976922158628866', '官方账号')],
+                'has_more': False,
+                'offset': '',
+            }}},
+        ])
+        scanner.dynLinks_to_db = Mock()
+
+        with patch(
+            'service.search_draw_dynamic_service.SearchDynamicByUps.time.sleep'
+        ):
+            scanner.search_topic_feed(Mock(), '12031')
+
+        scanner.dynLinks_to_db.assert_called_once_with(
+            [
+                'https://www.bilibili.com/opus/1278976922158628865',
+                'https://www.bilibili.com/opus/1278976922158628866',
+            ],
+            'https://www.bilibili.com/v/topic/detail/?topic_id=12031',
+            '互动抽奖话题',
+        )
 
 if __name__ == "__main__":
     unittest.main()

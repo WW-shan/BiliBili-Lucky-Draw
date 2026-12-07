@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+import time
 
 from dao.draw_dynamic_dao import DrawDynamicDao
 from dao.follow_up_dao import FollowUpInfoDao
@@ -74,6 +75,25 @@ class BiliLinkShare(object):
             '转发提交后状态未能确认',
             '转发状态未能确认',
         ))
+
+    def _recover_uncertain_forward(self, dyn, lucky_dynamic_url, data):
+        """Recheck the own feed after a slow publish before declaring failure."""
+        for attempt in range(2):
+            try:
+                result = dyn.is_already_forwarded(
+                    self.bro,
+                    lucky_dynamic_url,
+                    self._rule_texts(data),
+                )
+                if result is True:
+                    return True
+            except Exception:
+                mylogger.warning(
+                    '转发结果复核异常：%s', lucky_dynamic_url, exc_info=True
+                )
+            if attempt == 0 and type(self.bro).__module__.startswith('selenium'):
+                time.sleep(5)
+        return False
 
     @staticmethod
     def _official_business_from_rule(data):
@@ -278,19 +298,30 @@ class BiliLinkShare(object):
                         getattr(dyn, 'forward_attempted', False) is True
                         and self._is_uncertain_forward_failure(dyn.last_error)
                     ):
-                        mylogger.warning(
-                            '转发动作已提交但无法确认，排除以避免重复转发：%s',
-                            lucky_dynamic_url,
-                        )
-                        self.draw_dynamic_dao.update_sharedUrl(
-                            url=lucky_dynamic_url, status='4'
-                        )
-                        self.lottery_ready_dao.delete_by_url(lucky_dynamic_url)
-                        self.scan_cache_dao.save_success(
-                            'lottery', lucky_dynamic_url,
-                            data.get('source') or '', data.get('note') or '', 0,
-                        )
-                        continue
+                        if self._recover_uncertain_forward(
+                            dyn, lucky_dynamic_url, data
+                        ):
+                            mylogger.info(
+                                '转发提交后复核个人动态已确认，按成功记录：%s',
+                                lucky_dynamic_url,
+                            )
+                            dyn.last_error = None
+                            dyn.share_status = 0
+                            dyn.status = 0
+                        else:
+                            mylogger.warning(
+                                '转发动作已提交但无法确认，排除以避免重复转发：%s',
+                                lucky_dynamic_url,
+                            )
+                            self.draw_dynamic_dao.update_sharedUrl(
+                                url=lucky_dynamic_url, status='4'
+                            )
+                            self.lottery_ready_dao.delete_by_url(lucky_dynamic_url)
+                            self.scan_cache_dao.save_success(
+                                'lottery', lucky_dynamic_url,
+                                data.get('source') or '', data.get('note') or '', 0,
+                            )
+                            continue
                     if self._is_non_retryable_action_failure(dyn.last_error):
                         mylogger.info(
                             '活动因账号关系或源设置无法参与，排除并停止重试：%s',

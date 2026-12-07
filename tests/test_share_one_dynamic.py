@@ -1075,6 +1075,96 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(browser.execute_async_script.call_count, 2)
         self.assertIn('opus/detail', browser.execute_async_script.call_args_list[-1].args[1])
 
+    def test_http_session_installs_buvid_fingerprint(self):
+        cookies = Mock()
+        cookies.get.return_value = ''
+        session = Mock()
+        session.cookies = cookies
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            'code': 0,
+            'data': {'b_3': 'BUVUD3-VALUE', 'b_4': 'BUVID4-VALUE'},
+        }
+        session.get.return_value = response
+        share = DynamicShareBase()
+
+        share._ensure_buvid_cookies(session)
+
+        self.assertEqual(
+            cookies.set.call_args_list,
+            [
+                unittest.mock.call('buvid3', 'BUVUD3-VALUE', domain='.bilibili.com'),
+                unittest.mock.call('buvid4', 'BUVID4-VALUE', domain='.bilibili.com'),
+            ],
+        )
+
+    def test_http_detail_fallback_parses_item_and_carries_cookies(self):
+        browser = Mock()
+        browser.get_cookies.return_value = [
+            {'name': 'SESSDATA', 'value': 'cookie-value', 'domain': '.bilibili.com', 'path': '/'},
+        ]
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            'code': 0,
+            'message': '0',
+            'data': {'item': {
+                'id_str': '123',
+                'modules': {'module_dynamic': {'desc': {'text': '关注转发，12月5日抽1位送耳机。'}}},
+            }},
+        }
+        session = Mock()
+        session.get.return_value = response
+        share = DynamicShareBase()
+        share._get_readonly_http_session = Mock(return_value=session)
+
+        item = share._fetch_dynamic_detail_item_http(browser, '123')
+
+        self.assertIsInstance(item, dict)
+        self.assertIn('12月5日', DynamicShareBase._dynamic_item_text(item))
+        session.cookies.set.assert_called_once_with(
+            'SESSDATA', 'cookie-value', domain='.bilibili.com', path='/'
+        )
+        self.assertEqual(session.get.call_args.kwargs['params'], {'id': '123'})
+
+    def test_http_detail_fallback_retries_intermittent_352(self):
+        browser = Mock()
+        browser.get_cookies.return_value = []
+        failed = Mock(status_code=200)
+        failed.json.return_value = {'code': -352, 'message': '-352', 'data': {}}
+        ok = Mock(status_code=200)
+        ok.json.return_value = {
+            'code': 0,
+            'message': '0',
+            'data': {'item': {'id_str': '123', 'modules': {'module_dynamic': {
+                'desc': {'text': '关注转发，12月5日抽1位送耳机。'},
+            }}}},
+        }
+        session = Mock()
+        session.get.side_effect = [failed, ok]
+        share = DynamicShareBase()
+        share._get_readonly_http_session = Mock(return_value=session)
+
+        with patch('service.share_service.share_one_dynamic.time.sleep'):
+            item = share._fetch_dynamic_detail_item_http(browser, '123')
+
+        self.assertIsInstance(item, dict)
+        self.assertEqual(session.get.call_count, 2)
+
+    def test_http_detail_fallback_rejects_persistent_error_code(self):
+        browser = Mock()
+        browser.get_cookies.return_value = []
+        response = Mock(status_code=200)
+        response.json.return_value = {'code': -352, 'message': '-352', 'data': {}}
+        session = Mock()
+        session.get.return_value = response
+        share = DynamicShareBase()
+        share._get_readonly_http_session = Mock(return_value=session)
+
+        with patch('service.share_service.share_one_dynamic.time.sleep'):
+            self.assertIsNone(share._fetch_dynamic_detail_item_http(browser, '123'))
+        self.assertEqual(share.last_api_message, '-352')
+        self.assertEqual(session.get.call_count, 3)
+
     def test_detail_api_falls_back_to_opus_detail_before_giving_up(self):
         browser = Mock()
         browser.execute_async_script.side_effect = [
@@ -1095,6 +1185,42 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertIsInstance(result, dict)
         self.assertIn('opus/detail', browser.execute_async_script.call_args_list[-1].args[1])
         self.assertEqual(browser.execute_async_script.call_count, 2)
+
+    def test_http_notice_endpoint_flattens_official_payload(self):
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            'code': 0,
+            'message': '',
+            'data': {
+                'lottery_id': 433288,
+                'status': 2,
+                'lottery_time': 1795882440,
+                'need_post': 0,
+                'followed': False,
+                'reposted': False,
+            },
+        }
+        session = Mock()
+        session.get.return_value = response
+        share = DynamicShareBase()
+        share._get_readonly_http_session = Mock(return_value=session)
+        share._ensure_buvid_cookies = Mock()
+
+        result = share._request_lottery_notice_http(
+            '1275423966303879172', '1275423966303879172', 1
+        )
+
+        self.assertEqual(result['code'], 0)
+        self.assertEqual(result['lottery_id'], 433288)
+        self.assertEqual(result['need_post'], 0)
+        self.assertIn(
+            'business_type=1',
+            session.get.call_args.args[0],
+        )
+        self.assertIn(
+            'business_id=1275423966303879172',
+            session.get.call_args.args[0],
+        )
 
     def test_notice_retries_stop_after_first_system_error(self):
         browser = Mock()
@@ -1233,6 +1359,31 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(result['confirmed'])
         self.assertTrue(result['retryable'])
         self.assertEqual(result['reason'], 'detail_unavailable')
+
+    def test_empty_detail_recovers_content_text_from_opus_page(self):
+        browser = Mock()
+        browser.current_url = 'https://www.bilibili.com/opus/123'
+        share = DynamicShareBase()
+        share._fetch_dynamic_detail_item = Mock(return_value=None)
+        share.last_api_reason = 'opus_detail_empty_detail'
+        share.last_api_message = ''
+        share._recover_opus_content_text = Mock(
+            return_value='关注并转发，12月5日抽1位送耳机。'
+        )
+        share._page_text_with_comments = Mock(return_value='')
+        share.get_dynamic_time_metadata = Mock(return_value={})
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/123'
+        )
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(result['source'], 'plain_text')
+        self.assertEqual(
+            result['lottery_rule']['required_actions'],
+            ['follow', 'forward'],
+        )
+        browser.execute_async_script.assert_not_called()
 
     def test_dynamic_not_visible_is_excluded_instead_of_retried(self):
         share = DynamicShareBase()
@@ -1704,6 +1855,22 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertTrue(result['confirmed'])
         self.assertEqual(result['kind'], 'plain_text_lottery')
         self.assertEqual(result['required_actions'], ['follow', 'comment', 'forward'])
+
+    def test_product_promotion_with_price_is_not_treated_as_giveaway(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '🎁首发福利价199送智能充电底座！\n'
+                '一块 1.47 寸高清智控屏\n'
+                '自研TMR悬浮摇杆 无接触结构 告别漂移磨损\n'
+                '有线 / 无线双模式 1000Hz 低延迟回报率\n'
+                '解锁属于你的竞技手感'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertFalse(result['confirmed'], result)
+        self.assertEqual(result['kind'], 'context_or_ad')
+        self.assertEqual(result['reason'], 'product_promotion')
 
     def test_real_collection_post_is_still_filtered_as_context(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [

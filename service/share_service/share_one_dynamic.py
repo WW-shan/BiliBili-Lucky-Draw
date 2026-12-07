@@ -1000,6 +1000,104 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             self.last_api_reason = '%s_empty_detail' % reason_prefix
         return item
 
+    def _ensure_buvid_cookies(self, session):
+        """Install Bilibili's anonymous device fingerprint when missing.
+
+        The public dynamic-detail endpoint returns ``-352`` for a fresh HTTP
+        session without ``buvid3``/``buvid4``.  Those cookies are normally
+        created by loading the website; a headless API request must obtain
+        them explicitly before it can be used as a reliable fallback.
+        """
+        try:
+            existing = session.cookies.get('buvid3', default='')
+        except Exception:
+            existing = ''
+        if existing:
+            return
+        try:
+            response = session.get(
+                'https://api.bilibili.com/x/frontend/finger/spi',
+                timeout=10,
+            )
+            if getattr(response, 'status_code', None) != 200:
+                return
+            result = response.json()
+        except Exception:
+            return
+        if not isinstance(result, dict) or result.get('code') not in (None, 0):
+            return
+        data = result.get('data') or {}
+        buvid3 = str(data.get('b_3') or '').strip()
+        buvid4 = str(data.get('b_4') or '').strip()
+        try:
+            if buvid3:
+                session.cookies.set('buvid3', buvid3, domain='.bilibili.com')
+            if buvid4:
+                session.cookies.set('buvid4', buvid4, domain='.bilibili.com')
+        except Exception:
+            pass
+
+    def _fetch_dynamic_detail_item_http(self, bro, dynamic_id):
+        """Fetch dynamic detail over plain HTTP as a Selenium-independent fallback.
+
+        The in-page fetch used by Selenium occasionally returns an empty
+        ``data.item`` even though the same public endpoint returns the full
+        post.  This path is read-only and uses the configured verification
+        proxy, so it does not consume a browser slot.
+        """
+        endpoint = 'https://api.bilibili.com/x/polymer/web-dynamic/v1/detail'
+        try:
+            session = self._get_readonly_http_session()
+            self._ensure_buvid_cookies(session)
+            # Carry the logged-in browser cookies when available.  Public
+            # posts work without them, but follower-only posts need the same
+            # identity as the Selenium session.
+            try:
+                browser_cookies = bro.get_cookies() or []
+            except Exception:
+                browser_cookies = []
+            for cookie in browser_cookies:
+                if not isinstance(cookie, dict):
+                    continue
+                name = str(cookie.get('name') or '').strip()
+                value = cookie.get('value')
+                if not name or value is None:
+                    continue
+                kwargs = {}
+                if cookie.get('domain'):
+                    kwargs['domain'] = str(cookie.get('domain'))
+                if cookie.get('path'):
+                    kwargs['path'] = str(cookie.get('path'))
+                try:
+                    session.cookies.set(name, str(value), **kwargs)
+                except Exception:
+                    continue
+            result = None
+            for attempt in range(3):
+                response = session.get(
+                    endpoint,
+                    params={'id': str(dynamic_id)},
+                    timeout=15,
+                )
+                if getattr(response, 'status_code', None) != 200:
+                    result = None
+                else:
+                    result = response.json()
+                    if isinstance(result, dict) and result.get('code') in (None, 0):
+                        break
+                if attempt < 2:
+                    time.sleep(0.5 * (attempt + 1))
+        except Exception:
+            return None
+        if not isinstance(result, dict):
+            return None
+        code = result.get('code')
+        self.last_api_message = str(result.get('message') or '').strip()
+        if code not in (None, 0):
+            return None
+        item = ((result.get('data') or {}).get('item') or None)
+        return item if isinstance(item, dict) else None
+
     def _fetch_dynamic_detail_item(self, bro, lucky_dynamic_url):
         match = re.search(r'/(\d+)(?:\?|$)', str(lucky_dynamic_url))
         if not match:
@@ -1038,6 +1136,23 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             return item
         if item is not None and len(primary_text.strip()) >= 80:
             return item
+
+        # The in-page endpoint intermittently returns an empty item while a
+        # direct read-only HTTP call succeeds.  Try the independent HTTP path
+        # before paying the much slower page-level opus fallback.  Only real
+        # Selenium sessions take this path; tests often pass lightweight
+        # browser doubles that must not make network calls.
+        http_item = None
+        if type(bro).__module__.startswith('selenium'):
+            http_item = self._fetch_dynamic_detail_item_http(bro, dynamic_id)
+        if http_item is not None:
+            normalized_http = self._normalize_dynamic_item(http_item)
+            if (
+                self._has_official_lottery_component(normalized_http)
+                or len(self._dynamic_item_text(normalized_http).strip())
+                > len(primary_text.strip())
+            ):
+                return normalized_http
 
         # 新接口在限流/部分动态上可能返回 HTML 或 -9999；
         # 旧版 opus detail 是独立入口，可作为一次无风险回退。
@@ -1702,6 +1817,20 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             result.update(kind='context_or_ad', reason='collection_or_ad')
             return result
 
+        # Product launch copy can contain “送”/“福利价” without inviting
+        # anyone to enter a draw (for example a free gift with purchase).
+        # Without an engagement action these are advertisements, not lottery
+        # entries. Keeping them out here also prevents the official-notice
+        # endpoint from returning its misleading -9999 “service error”.
+        product_sale_words = (
+            '首发', '福利价', '到手价', '售价', '价格', '券后', '优惠',
+            '折扣', '下单', '购买', '入手', '抢购', '预售价', '定金',
+            '尾款', '开售', '现货', '直达链接', '购买链接',
+        )
+        if not has_action and any(word in normalized for word in product_sale_words):
+            result.update(kind='context_or_ad', reason='product_promotion')
+            return result
+
         # “福利” alone is marketing copy; require a real giveaway verb or
         # an explicit compact engagement rule plus a draw/date/product cue.
         giveaway_words = ('抽', '揪', '抓', '抢', '送', '赠', '奖品', '有奖', '开奖', '带走', 'roll', '赢取', '领取', '随机选出')
@@ -2159,6 +2288,40 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 return body
         return body
 
+    def _request_lottery_notice_http(self, dynamic_id, business_id, business_type):
+        """Query the official lottery notice endpoint over HTTP.
+
+        Returns the same flattened payload shape as ``LOTTERY_NOTICE_SCRIPT``
+        or ``None`` when the request cannot be made, in which case the caller
+        falls back to Selenium.
+        """
+        endpoint = self._notice_endpoint(business_id, business_type)
+        try:
+            session = self._get_readonly_http_session()
+            self._ensure_buvid_cookies(session)
+            response = session.get(
+                endpoint,
+                headers={
+                    'Referer': 'https://www.bilibili.com/opus/' + str(dynamic_id),
+                    'Accept': 'application/json, text/plain, */*',
+                },
+                timeout=15,
+            )
+            if getattr(response, 'status_code', None) != 200:
+                return None
+            payload = response.json()
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        result = {}
+        data = payload.get('data')
+        if isinstance(data, dict):
+            result.update(data)
+        result['code'] = payload.get('code')
+        result['message'] = str(payload.get('message') or payload.get('msg') or '')
+        return result
+
     def fetch_official_lottery_notice(self, bro, lucky_dynamic_url, retries=3):
         """返回结构化官方抽奖校验结果，不执行任何社交动作。"""
         match = re.search(r'/(\d+)(?:\?|$)', str(lucky_dynamic_url))
@@ -2201,11 +2364,31 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                     'reason': 'dynamic_not_visible',
                     'api_message': self.last_api_message,
                 }
-            return {
-                'confirmed': False,
-                'retryable': True,
-                'reason': reason,
-            }
+            # Both detail endpoints occasionally return an empty item for a
+            # perfectly readable opus page.  Recover only the content region
+            # from the already-open page; never use the whole body because it
+            # contains comments and recommendations that can poison the
+            # classifier.
+            recovered_text = ''
+            try:
+                recovered_text = self._recover_opus_content_text(bro)
+            except Exception:
+                recovered_text = ''
+            recovered_text = str(recovered_text or '').strip()
+            if recovered_text:
+                item = {
+                    'modules': {
+                        'module_dynamic': {
+                            'desc': {'text': recovered_text},
+                        },
+                    },
+                }
+            else:
+                return {
+                    'confirmed': False,
+                    'retryable': True,
+                    'reason': reason,
+                }
         # Picture/draw cards can expose an empty desc in the detail API while
         # the opus page still contains the actual giveaway text. Recover that
         # text before classification; otherwise we incorrectly fall through to
@@ -2286,7 +2469,15 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         for candidate_type, candidate_id in requests:
             endpoint = self._notice_endpoint(candidate_id, candidate_type)
             for attempt in range(attempts):
-                result = bro.execute_async_script(self.LOTTERY_NOTICE_SCRIPT, endpoint)
+                result = None
+                if type(bro).__module__.startswith('selenium'):
+                    result = self._request_lottery_notice_http(
+                        dynamic_id, candidate_id, candidate_type
+                    )
+                if result is None:
+                    result = bro.execute_async_script(
+                        self.LOTTERY_NOTICE_SCRIPT, endpoint
+                    )
                 if not isinstance(result, dict):
                     last_reason = 'invalid_response'
                 elif result.get('invalid_json'):

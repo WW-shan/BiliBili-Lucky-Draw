@@ -409,7 +409,7 @@ class VerifyLotteryServiceTests(unittest.TestCase):
             1,
         )
 
-    def test_detail_failure_counts_as_risk_control_when_all_entries_fail(self):
+    def test_detail_failure_is_single_item_and_does_not_stop_batch(self):
         service = self.build_service()
         service.draw_dao.query_by_verification_priority.return_value = [
             {'dyn_url': 'https://www.bilibili.com/opus/1', 'status': '0'},
@@ -423,9 +423,33 @@ class VerifyLotteryServiceTests(unittest.TestCase):
 
         stats = service.verify_pending(limit=2)
 
-        self.assertEqual(stats['deferred'], 1)
-        self.assertEqual(stats['cooldown_started'], 1)
-        self.assertEqual(service.checker.fetch_official_lottery_notice.call_count, 1)
+        self.assertEqual(stats['checked'], 2)
+        self.assertEqual(stats['deferred'], 2)
+        self.assertEqual(stats['cooldown_started'], 0)
+        self.assertEqual(service.checker.fetch_official_lottery_notice.call_count, 2)
+
+    def test_repeated_system_errors_and_empty_details_do_not_stop_batch(self):
+        service = self.build_service()
+        service.draw_dao.query_by_verification_priority.return_value = [
+            {'dyn_url': 'https://www.bilibili.com/opus/%s' % index, 'status': '0'}
+            for index in range(6)
+        ]
+        service.checker.fetch_official_lottery_notice.side_effect = [
+            {'confirmed': False, 'retryable': True, 'reason': 'api_code:-9999'},
+            {'confirmed': False, 'retryable': True, 'reason': 'api_code:-9999'},
+            {'confirmed': False, 'retryable': True, 'reason': 'opus_detail_empty_detail'},
+            {'confirmed': False, 'retryable': False, 'reason': 'not_lottery'},
+            {'confirmed': False, 'retryable': True, 'reason': 'timeout'},
+            {'confirmed': False, 'retryable': False, 'reason': 'not_lottery'},
+        ]
+
+        stats = service.verify_pending(limit=6)
+
+        self.assertEqual(stats['checked'], 6)
+        self.assertEqual(stats['deferred'], 4)
+        self.assertEqual(stats['excluded'], 2)
+        self.assertEqual(stats['cooldown_started'], 0)
+        self.assertEqual(service.checker.fetch_official_lottery_notice.call_count, 6)
 
     def test_risk_control_stops_immediately_but_timeout_does_not(self):
         service = self.build_service()

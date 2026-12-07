@@ -31,8 +31,7 @@ class VerifyLotteryService(object):
     UNKNOWN_CIRCUIT_BREAKER = 3
     RISK_CONTROL_REASONS = frozenset({
         'html_risk_control', 'api_code:-352', 'api_code:-412',
-        'api_code:-509', 'api_code:412', 'request_error',
-        'opus_detail_invalid_response',
+        'api_code:-509', 'api_code:412',
     })
     # These mean the post cannot be proven executable from this pass, not
     # that the remote endpoint is unavailable. They must not circuit-break a
@@ -40,6 +39,13 @@ class VerifyLotteryService(object):
     SEMANTIC_DEFER_REASONS = frozenset({
         'missing_prize', 'missing_action', 'code0_without_lottery_id',
         'api_code:4101152',
+    })
+    # These failures belong to one candidate, not to the whole account or
+    # endpoint.  A handful of malformed/deleted opus pages or a misleading
+    # -9999 response must never stop the rest of the verification queue.
+    SINGLE_ITEM_DEFER_REASONS = frozenset({
+        'api_code:-9999', 'request_error', 'opus_detail_invalid_response',
+        'opus_detail_empty_detail', 'detail_empty_detail',
     })
 
     @staticmethod
@@ -173,6 +179,7 @@ class VerifyLotteryService(object):
                 source = candidate.get('source') or ''
                 note = candidate.get('note') or ''
                 if result.get('confirmed'):
+                    consecutive_unknown = 0
                     lottery_end_time = result.get('lottery_end_time')
                     stats['confirmed'] += 1
                     lottery_status = result.get(
@@ -209,6 +216,7 @@ class VerifyLotteryService(object):
                     self.draw_dao.update_sharedUrl(url=url, status='5')
                     self.scan_cache_dao.save_success('lottery', url, source, note, 1)
                 elif not result.get('retryable'):
+                    consecutive_unknown = 0
                     self.draw_dao.update_sharedUrl(url=url, status='4')
                     self.scan_cache_dao.save_success('lottery', url, source, note, 0)
                     stats['excluded'] += 1
@@ -228,7 +236,13 @@ class VerifyLotteryService(object):
                         reason,
                         ('，接口消息：' + api_message[:80]) if api_message else '',
                     )
-                    if reason not in self.SEMANTIC_DEFER_REASONS:
+                    non_blocking = (
+                        reason in self.SEMANTIC_DEFER_REASONS
+                        or reason in self.SINGLE_ITEM_DEFER_REASONS
+                        or reason.startswith('detail_')
+                        or reason.startswith('opus_detail_')
+                    )
+                    if not non_blocking:
                         consecutive_unknown += 1
                     else:
                         consecutive_unknown = 0

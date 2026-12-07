@@ -380,6 +380,26 @@ class SearchDynamicRegressionTests(unittest.TestCase):
 
         self.assertEqual(scanner.extract_links_from_detail_page.call_count, 5)
 
+    def test_detail_url_http_fallback_detects_direct_lottery(self):
+        with patch(
+            'service.share_service.share_one_dynamic.DynamicShareBase'
+        ) as checker_class:
+            checker = checker_class.return_value
+            checker._fetch_opus_page_item_http.return_value = {'id_str': '1'}
+            checker.classify_lottery_item.return_value = {
+                'confirmed': True,
+                'kind': 'plain_text_lottery',
+            }
+
+            result = SearchDynamicByUps.detail_url_is_lottery_via_http(
+                'https://www.bilibili.com/opus/1279053299546325017'
+            )
+
+        self.assertTrue(result)
+        checker._fetch_opus_page_item_http.assert_called_once_with(
+            '1279053299546325017'
+        )
+
     def test_dynamic_card_selectors_are_independent_css_selectors(self):
         selectors = SearchDynamicByUps.DYNAMIC_CARD_SELECTORS
 

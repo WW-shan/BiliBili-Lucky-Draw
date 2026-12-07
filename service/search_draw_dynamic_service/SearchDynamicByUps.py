@@ -490,6 +490,26 @@ class SearchDynamicByUps(object):
         return int(match.group(1)) >= cls.MIN_CURRENT_DYNAMIC_ID
 
     @classmethod
+    def detail_url_is_lottery_via_http(cls, detail_url):
+        """HTTP-only fallback for a detail page that Selenium cannot render."""
+        match = re.search(r'/opus/(\d+)', str(detail_url or ''))
+        if not match:
+            return False
+        try:
+            from service.share_service.share_one_dynamic import DynamicShareBase
+            checker = DynamicShareBase()
+            item = checker._fetch_opus_page_item_http(match.group(1))
+            if not isinstance(item, dict):
+                return False
+            classification = checker.classify_lottery_item(item)
+        except Exception:
+            return False
+        return bool(
+            classification.get('confirmed')
+            or classification.get('kind') == 'suspected_giveaway'
+        )
+
+    @classmethod
     def extract_links_from_current_page(cls, browser):
         links = []
         for element in browser.execute_script(cls.DETAIL_LINKS_SNAPSHOT_SCRIPT) or []:
@@ -1157,19 +1177,37 @@ class SearchDynamicByUps(object):
         # 最近 7 天内的文章型动态都要扫描；缓存负责跳过已经处理过的文章。
         selected_details = detail_entries
         links = []
+        use_http_fallback = type(browser).__module__.startswith('selenium')
         for entry in selected_details:
             detail_links = self.extract_links_from_detail_page(browser, entry['url'])
             if detail_links is None:
-                self.scan_cache_dao.save_failure(
-                    'detail', entry['url'], remove_query_string(base_url), note,
-                    '详情页加载超时',
-                )
+                # Selenium article/opus rendering intermittently times out.
+                # The page's own initial state is enough to tell whether this
+                # detail entry is itself a lottery post; if so, queue it
+                # directly instead of dropping it for a week.
+                if use_http_fallback and self.detail_url_is_lottery_via_http(entry['url']):
+                    links.append(entry['url'])
+                    self.scan_cache_dao.save_success(
+                        'detail', entry['url'], remove_query_string(base_url),
+                        note, 1,
+                    )
+                else:
+                    self.scan_cache_dao.save_failure(
+                        'detail', entry['url'], remove_query_string(base_url),
+                        note, '详情页加载超时',
+                    )
                 continue
             self.scan_cache_dao.save_success(
                 'detail', entry['url'], remove_query_string(base_url), note,
                 len(detail_links),
             )
             links.extend(detail_links)
+            if (
+                not detail_links
+                and use_http_fallback
+                and self.detail_url_is_lottery_via_http(entry['url'])
+            ):
+                links.append(entry['url'])
         links.extend(entry['url'] for entry in direct_entries)
         self.dynLinks_to_db(links, remove_query_string(base_url), note)
 

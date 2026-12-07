@@ -139,6 +139,50 @@ class SearchDynamicRegressionTests(unittest.TestCase):
             'J君名',
         )
 
+    def test_failed_article_is_retried_within_one_hour(self):
+        self.assertEqual(SearchDynamicByUps.FAILED_DETAIL_RETRY_HOURS, 1)
+
+    def test_article_api_extracts_links_from_opus_rich_nodes(self):
+        scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)
+        payload = {
+            'code': 0,
+            'data': {
+                'opus': {
+                    'content': {
+                        'paragraphs': [
+                            {'text': {'nodes': [
+                                {'node_type': 4, 'link': {
+                                    'show_text': '免费送大疆 Pocket 4！',
+                                    'link': (
+                                        'https://www.bilibili.com/opus/'
+                                        '1253856929797636100?spm_id_from=333.1387.0.0'
+                                    ),
+                                }},
+                                {'node_type': 4, 'link': {
+                                    'show_text': '备用动态',
+                                    'link': (
+                                        'https://t.bilibili.com/'
+                                        '1271215276335038485?from=share'
+                                    ),
+                                }},
+                            ]}},
+                        ],
+                    },
+                },
+            },
+        }
+        with patch.object(
+            SearchDynamicByUps, 'fetch_json', return_value=payload
+        ):
+            links = SearchDynamicByUps.extract_links_from_article_api(
+                Mock(), 'https://www.bilibili.com/read/cv54252947'
+            )
+
+        self.assertEqual(links, [
+            'https://www.bilibili.com/opus/1253856929797636100',
+            'https://www.bilibili.com/opus/1271215276335038485',
+        ])
+
     def test_latest_article_source_scans_recent_articles_only(self):
         now = datetime.now()
         scanner = SearchDynamicByUps.__new__(SearchDynamicByUps)

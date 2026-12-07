@@ -48,7 +48,10 @@ class SearchDynamicByUps(object):
         '[data-url*="/opus/"]',
     )
     MAX_DETAIL_PAGES_PER_SOURCE = 2
-    FAILED_DETAIL_RETRY_HOURS = 24
+    # Retry article/detail failures within an hour. A page-level timeout can
+    # be transient; keeping it cached for a whole day hides newly linked
+    # giveaways. The article API fallback handles the common redirect case.
+    FAILED_DETAIL_RETRY_HOURS = 1
     DYNAMIC_SOURCES = {
         '你的工具人老公': 'https://space.bilibili.com/100680137/dynamic',
         '_大锦鲤_': 'https://space.bilibili.com/226257459/dynamic',
@@ -104,6 +107,7 @@ class SearchDynamicByUps(object):
         'https://api.bilibili.com/x/space/article'
         '?mid=%s&pn=1&ps=2&sort=publish_time'
     )
+    ARTICLE_VIEW_API = 'https://api.bilibili.com/x/article/view?id=%s'
     GIVEAWAY_MARKERS = ('抽奖', '福利', '奖品', '抽取', '有奖', '中奖')
     FEED_ITEM_MAX_AGE_DAYS = 7
     MIN_CURRENT_DYNAMIC_ID = 1_250_000_000_000_000_000
@@ -999,7 +1003,52 @@ class SearchDynamicByUps(object):
             pass
 
     @classmethod
+    def extract_links_from_article_api(cls, browser, article_url):
+        """Read article links without waiting for the fragile article page."""
+        match = re.search(r'/read/cv(\d+)', str(article_url or ''))
+        if not match:
+            return None
+        try:
+            payload = cls.fetch_json(
+                browser, cls.ARTICLE_VIEW_API % match.group(1)
+            )
+        except BilibiliVerificationRequired:
+            raise
+        except Exception:
+            return None
+        if not isinstance(payload, dict) or payload.get('code') != 0:
+            return None
+        data = payload.get('data') or {}
+        opus = data.get('opus') or {}
+        content = opus.get('content') if isinstance(opus, dict) else None
+        if not isinstance(content, (dict, list)):
+            return None
+        blob = json.dumps(content, ensure_ascii=False)
+        links = []
+        for dynamic_id in re.findall(
+            r'(?:https?:)?//(?:www\.)?bilibili\.com/opus/(\d{18,19})',
+            blob,
+        ):
+            cls.append_unique_link(
+                links, 'https://www.bilibili.com/opus/' + dynamic_id
+            )
+        for dynamic_id in re.findall(
+            r'(?:https?:)?//t\.bilibili\.com/(\d{18,19})', blob
+        ):
+            cls.append_unique_link(
+                links, 'https://www.bilibili.com/opus/' + dynamic_id
+            )
+        return links
+
+    @classmethod
     def extract_links_from_detail_page(cls, browser, detail_url):
+        # Article pages redirect to the mobile opus renderer and often time
+        # out under Selenium. The article API contains the same opus rich
+        # content and exposes linked dynamic IDs directly, so use it first.
+        if re.search(r'/read/cv\d+', str(detail_url or '')):
+            api_links = cls.extract_links_from_article_api(browser, detail_url)
+            if api_links is not None:
+                return api_links
         try:
             browser.get(detail_url)
             cls.ensure_page_access(browser, detail_url)

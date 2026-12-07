@@ -993,6 +993,36 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(result['lottery_rule']['required_actions'], ['follow', 'forward'])
         browser.execute_async_script.assert_called_once()
 
+    def test_opus_detail_rich_topic_node_keeps_compact_action_rule(self):
+        item = {
+            'modules': [
+                {'module_type': 'MODULE_TYPE_CONTENT', 'module_content': {
+                    'paragraphs': [
+                        {'text': {'nodes': [
+                            {'type': 'TEXT_NODE_TYPE_WORD', 'word': {
+                                'words': '12月8日抽一位董事送科睿帆布袋周边*1 ',
+                            }},
+                            {'type': 'TEXT_NODE_TYPE_RICH', 'word': None, 'rich': {
+                                'type': 'RICH_TEXT_NODE_TYPE_TOPIC',
+                                'text': '#关+转+评#',
+                                'orig_text': '#关+转+评#',
+                            }},
+                        ]}},
+                    ],
+                }},
+            ],
+        }
+
+        normalized = DynamicShareBase._normalize_dynamic_item(item)
+        result = DynamicShareBase.classify_lottery_item(normalized)
+
+        self.assertIn('#关+转+评#', DynamicShareBase._dynamic_item_text(normalized))
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            result['required_actions'],
+            ['follow', 'comment', 'forward'],
+        )
+
     def test_opus_detail_modules_list_is_normalized_with_text(self):
         item = {
             'modules': [

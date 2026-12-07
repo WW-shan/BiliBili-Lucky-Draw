@@ -1117,24 +1117,32 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         else:
             module_dynamic = modules.get('module_dynamic') or {}
         desc = module_dynamic.get('desc') or {}
+
+        def node_text(node):
+            if not isinstance(node, dict):
+                return ''
+            word = node.get('word') or {}
+            value = word.get('words') or node.get('text')
+            if not value:
+                # Opus content represents topics, emoji, mentions and other
+                # inline elements as rich nodes with a null ``word``. Their
+                # visible text lives under ``rich``. Dropping it can remove
+                # compact participation rules such as ``#关+转+评#``.
+                rich = node.get('rich') or {}
+                value = rich.get('orig_text') or rich.get('text')
+            return str(value or '')
+
         nodes = desc.get('rich_text_nodes') or []
-        text = ' '.join(
-            str(node.get('text') or '')
-            for node in nodes
-            if isinstance(node, dict)
-        )
+        text = ' '.join(node_text(node) for node in nodes)
         if text.strip():
             return text
         opus_parts = []
         for paragraph in desc.get('paragraphs') or []:
             paragraph_text = ((paragraph.get('text') or {}).get('nodes') or [])
             for node in paragraph_text:
-                if not isinstance(node, dict):
-                    continue
-                word = node.get('word') or {}
-                value = word.get('words') or node.get('text')
+                value = node_text(node)
                 if value:
-                    opus_parts.append(str(value))
+                    opus_parts.append(value)
         if opus_parts:
             return ' '.join(opus_parts)
         major = module_dynamic.get('major') or {}

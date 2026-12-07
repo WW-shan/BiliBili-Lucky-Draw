@@ -1,4 +1,7 @@
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from utils import globals
@@ -101,6 +104,21 @@ class WebDriverOptionsTests(unittest.TestCase):
             online_driver()
 
         cleanup.assert_called_once_with()
+
+    @patch('utils.webdriver_util.cleanup_stale_selenium_sessions', return_value=0)
+    @patch('utils.webdriver_util.webdriver.Remote')
+    def test_session_creation_failure_requests_watchdog_restart(
+        self, remote, cleanup
+    ):
+        remote.side_effect = RuntimeError('Could not start a new session')
+        with tempfile.TemporaryDirectory() as temp_dir:
+            marker = Path(temp_dir) / 'restart-requested'
+            with patch.dict(
+                os.environ, {'SELENIUM_RESTART_REQUEST': str(marker)}
+            ):
+                with self.assertRaises(RuntimeError):
+                    online_driver()
+            self.assertTrue(marker.exists())
 
     @patch('utils.webdriver_util.webdriver.Remote')
     def test_online_driver_cleans_up_when_timeout_configuration_fails(self, remote):

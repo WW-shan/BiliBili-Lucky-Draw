@@ -10,11 +10,12 @@ SEL_URL="${BILI_WATCHDOG_SELENIUM_URL:-http://127.0.0.1:5555}"
 LOCK="${BILI_WATCHDOG_LOCK:-/tmp/bili-selenium-watchdog.lock}"
 LOG="${BILI_WATCHDOG_LOG:-/var/log/bili-selenium-watchdog.log}"
 RESTART_STAMP="${BILI_WATCHDOG_RESTART_STAMP:-/tmp/bili-selenium-watchdog.last_restart}"
+RESTART_REQUEST="${BILI_WATCHDOG_RESTART_REQUEST:-$ROOT/Log/selenium_restart_requested}"
 # WebDriver commands are serialized. A legitimate page/script command may
 # remain busy for up to the worker's 90-second script timeout, so a short
 # probe timeout creates false positives and kills healthy actions. Allow the
 # in-flight command to finish before treating the session as unresponsive.
-PROBE_TIMEOUT_SECONDS="${BILI_WATCHDOG_PROBE_TIMEOUT_SECONDS:-120}"
+PROBE_TIMEOUT_SECONDS="${BILI_WATCHDOG_PROBE_TIMEOUT_SECONDS:-600}"
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
@@ -31,6 +32,15 @@ restart_grid() {
   date +%s > "$RESTART_STAMP"
   sleep 10
 }
+
+# A worker that cannot create a session writes this marker after it has
+# exhausted its own cleanup path. Consume it only when the worker explicitly
+# asks for a reset; never probe/restart a healthy but busy session from cron.
+if [ -f "$RESTART_REQUEST" ]; then
+  rm -f "$RESTART_REQUEST"
+  restart_grid "worker requested selenium session reset"
+  exit 0
+fi
 
 # Do not fight Docker while a previous restart is still booting.
 if [ -f "$RESTART_STAMP" ]; then

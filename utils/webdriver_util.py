@@ -6,6 +6,8 @@ from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
 import json
+import os
+from pathlib import Path
 import urllib.error
 import urllib.request
 
@@ -92,11 +94,13 @@ def online_driver(proxy_url=None):
             command_executor=globals.selenium_url,
             options=chrome_options
         )
-    except Exception:
+    except Exception as exc:
         # Selenium reserves the single node slot while a session request is
         # pending. A timed-out request can leave that slot stuck, causing every
         # following browser task to fail until the whole grid is restarted.
-        cleanup_stale_selenium_sessions()
+        removed = cleanup_stale_selenium_sessions()
+        if not removed:
+            request_selenium_restart(exc)
         raise
     try:
         driver.set_page_load_timeout(globals.selenium_page_load_timeout)
@@ -126,6 +130,20 @@ def force_delete_selenium_session(driver):
     try:
         with urllib.request.urlopen(request, timeout=10):
             return True
+    except Exception:
+        return False
+
+
+def request_selenium_restart(error=''):
+    """Ask the host watchdog to reset Selenium after a failed new session."""
+    path = os.getenv('SELENIUM_RESTART_REQUEST', '').strip()
+    if not path:
+        return False
+    try:
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(str(error or 'session creation failed')[:500], encoding='utf-8')
+        return True
     except Exception:
         return False
 

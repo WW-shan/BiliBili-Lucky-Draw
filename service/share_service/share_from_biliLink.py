@@ -436,7 +436,13 @@ class BiliLinkShare(object):
                     )
         except (BilibiliAuthenticationRequired, BilibiliVerificationRequired):
             raise
-        except Exception:
+        except Exception as exc:
+            # Do not spin the continuous worker at full speed while Selenium
+            # is restarting or its single-session slot is unavailable. Let the
+            # main loop apply its idle backoff and let the watchdog consume the
+            # worker restart marker.
+            if self._is_selenium_unavailable(exc):
+                raise
             mylogger.error("[do_share_by_links 根据url转发动态出错]", exc_info=True)
         finally:
             percentage = (success_share_cnt / do_share_cnt) * 100 if do_share_cnt else 0
@@ -454,6 +460,20 @@ class BiliLinkShare(object):
                 self._release_browser(self.bro)
                 self.bro = None
                 self.chains = None
+
+    @staticmethod
+    def _is_selenium_unavailable(error):
+        text = str(error or '').lower()
+        return any(marker in text for marker in (
+            'connection refused',
+            'connection aborted',
+            'remote disconnected',
+            'max retries exceeded',
+            'could not start a new session',
+            'session request timed out',
+            'rejectedexecutionexception',
+            'unable to find session',
+        ))
 
     @staticmethod
     def _canonical_opus_url(url):

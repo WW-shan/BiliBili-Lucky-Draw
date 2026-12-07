@@ -83,6 +83,7 @@ services:
       DETAIL_REQUEST_MAX_SECONDS: ${DETAIL_REQUEST_MAX_SECONDS:-6}
       TOBILI_CATALOG_ENABLED: ${TOBILI_CATALOG_ENABLED:-true}
       VERIFICATION_PROXY_URL: ${VERIFICATION_PROXY_URL:-http://172.21.0.1:7897}
+      SELENIUM_RESTART_REQUEST: /app/Log/selenium_restart_requested
     volumes:
       - ./Log:/app/Log
     depends_on:

@@ -756,6 +756,15 @@ class BiliLinkShareTests(unittest.TestCase):
         service.scan_cache_dao.save_failure.assert_not_called()
         service.lottery_ready_dao.delete_by_url.assert_not_called()
 
+    def test_selenium_unavailable_errors_are_retryable_by_main_loop(self):
+        self.assertTrue(BiliLinkShare._is_selenium_unavailable(
+            "HTTPConnectionPool(host='bili-selenium', port=4444): Max retries exceeded"
+        ))
+        self.assertTrue(BiliLinkShare._is_selenium_unavailable(
+            'Could not start a new session. New session request timed out'
+        ))
+        self.assertFalse(BiliLinkShare._is_selenium_unavailable('评论提交后未确认'))
+
     def test_rule_payload_parses_mysql_unescaped_newlines(self):
         raw = (
             "{'text': '第一行\n第二行', "

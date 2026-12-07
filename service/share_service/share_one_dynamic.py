@@ -1098,6 +1098,42 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         item = ((result.get('data') or {}).get('item') or None)
         return item if isinstance(item, dict) else None
 
+    def _fetch_opus_page_item_http(self, dynamic_id):
+        """Read the opus page's initial state as a text fallback.
+
+        Some image/draw dynamics return ``module_dynamic.desc = None`` from
+        both detail APIs, while the rendered opus page still embeds the full
+        ``module_content`` paragraphs in ``window.__INITIAL_STATE__``.  Parsing
+        that state is faster and safer than scraping the whole page body,
+        which also contains comments and recommendations.
+        """
+        url = 'https://www.bilibili.com/opus/' + str(dynamic_id)
+        try:
+            session = self._get_readonly_http_session()
+            self._ensure_buvid_cookies(session)
+            response = session.get(url, timeout=20)
+            if getattr(response, 'status_code', None) != 200:
+                return None
+            html = str(getattr(response, 'text', '') or '')
+        except Exception:
+            return None
+        if not html:
+            return None
+        match = re.search(r'window\.__INITIAL_STATE__\s*=\s*', html)
+        if not match:
+            return None
+        try:
+            state, _ = json.JSONDecoder().raw_decode(html[match.end():])
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return None
+        detail = state.get('detail') if isinstance(state, dict) else None
+        if not isinstance(detail, dict):
+            return None
+        modules = detail.get('modules')
+        if not isinstance(modules, list) or not modules:
+            return None
+        return self._normalize_dynamic_item(detail)
+
     def _fetch_dynamic_detail_item(self, bro, lucky_dynamic_url):
         match = re.search(r'/(\d+)(?:\?|$)', str(lucky_dynamic_url))
         if not match:
@@ -1153,6 +1189,20 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 > len(primary_text.strip())
             ):
                 return normalized_http
+
+        # Empty detail payloads sometimes hide the real opus paragraphs in
+        # the page's initial state.  Recover those before paying for the slow
+        # Selenium page fallback.
+        page_item = None
+        if type(bro).__module__.startswith('selenium'):
+            page_item = self._fetch_opus_page_item_http(dynamic_id)
+        if page_item is not None:
+            if (
+                self._has_official_lottery_component(page_item)
+                or len(self._dynamic_item_text(page_item).strip())
+                > len(primary_text.strip())
+            ):
+                return page_item
 
         # 新接口在限流/部分动态上可能返回 HTML 或 -9999；
         # 旧版 opus detail 是独立入口，可作为一次无风险回退。
@@ -1610,6 +1660,14 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             # Prize lists sometimes use "（1名）" quotas and say the winners
             # are randomly selected, without a 抽/送 verb next to each item.
             has_prize = bool(re.search(r'[（(]\d+名[）)]', normalized))
+        if not has_prize and '互动抽奖' in normalized:
+            # Topic-tagged image giveaways often state the prize as
+            # "某物一盒/一份" without a nearby 抽/送 verb.
+            has_prize = bool(re.search(
+                r'(?:\d+|[一二两三四五六七八九十])\s*'
+                r'(?:盒|个|件|份|套|箱|瓶|本|张|位|台|支|只|双|枚|把|款)',
+                normalized,
+            ))
         if not has_prize:
             # Food/drink treat giveaways ("请/抽…吃面、喝奶茶") are real
             # prizes even when no physical product noun appears.
@@ -2410,6 +2468,20 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 'retryable': False,
                 'reason': classification.get('reason') or classification_kind,
                 'lottery_rule': classification,
+            }
+        if (
+            isinstance(item, dict)
+            and not self._dynamic_item_text(item).strip()
+            and not has_official_component
+            and str(item.get('type') or '') in ('DYNAMIC_TYPE_DRAW', '0')
+        ):
+            # An image album with no recoverable caption/rules cannot prove a
+            # participable lottery.  Do not send it to lottery_notice and let
+            # it wedge the queue with a permanent -9999.
+            return {
+                'confirmed': False,
+                'retryable': False,
+                'reason': 'image_only_draw',
             }
         if classification_kind == 'manual_requirement':
             return {

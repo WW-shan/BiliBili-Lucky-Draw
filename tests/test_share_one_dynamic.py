@@ -1050,6 +1050,28 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertIn('module_dynamic', normalized['modules'])
         self.assertIn('12月5号开奖', DynamicShareBase._dynamic_item_text(normalized))
 
+    def test_opus_page_initial_state_recovers_module_content(self):
+        html = (
+            '<html><script>window.__INITIAL_STATE__='
+            '{"detail":{"id_str":"123","modules":[{"module_type":'
+            '"MODULE_TYPE_CONTENT","module_content":{"paragraphs":'
+            '[{"text":{"nodes":[{"type":"TEXT_NODE_TYPE_WORD",'
+            '"word":{"words":"#互动抽奖# 12月福利 留言+转发 抽一盒"}}]}}]}}]}};'
+            '</script></html>'
+        )
+        response = Mock(status_code=200)
+        response.text = html
+        session = Mock()
+        session.get.return_value = response
+        share = DynamicShareBase()
+        share._get_readonly_http_session = Mock(return_value=session)
+        share._ensure_buvid_cookies = Mock()
+
+        item = share._fetch_opus_page_item_http('123')
+
+        self.assertIsInstance(item, dict)
+        self.assertIn('12月福利', DynamicShareBase._dynamic_item_text(item))
+
     def test_short_primary_text_falls_back_to_longer_opus_text(self):
         browser = Mock()
         browser.current_url = 'https://www.bilibili.com/'
@@ -2222,6 +2244,21 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(result['confirmed'])
         self.assertEqual(result['reason'], 'missing_action')
 
+    def test_topic_tagged_prize_with_quantity_is_confirmed(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '#互动抽奖# 虾米大模王12月福利来啦 [打call] '
+                '模寿 先锋级湖中骑士大货一盒 [doge_金箍] '
+                '感兴趣的朋友可以留言+转发来试试手气啦'
+            )},
+        ]}}}}
+        result = DynamicShareBase.classify_lottery_item(item)
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            sorted(result['required_actions']),
+            sorted(['comment', 'forward']),
+        )
+
     def test_ampersand_compact_four_actions_include_comment(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': '关&转&赞&评本动态，11月25日抽5位送出轴体。'},
@@ -2391,6 +2428,29 @@ class ShareOneDynamicTests(unittest.TestCase):
         result = DynamicShareBase.classify_lottery_item(item)
         self.assertFalse(result['confirmed'])
         self.assertEqual(result['kind'], 'result_or_notice')
+
+    def test_image_only_draw_without_text_is_excluded_without_notice(self):
+        item = {
+            'type': 'DYNAMIC_TYPE_DRAW',
+            'modules': {'module_dynamic': {
+                'desc': None,
+                'major': {'type': 'MAJOR_TYPE_DRAW', 'draw': {'id': '418042176', 'items': [{'src': 'x.jpg'}]}},
+            }},
+        }
+        browser = Mock()
+        share = DynamicShareBase()
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+        share._page_text_with_comments = Mock(return_value='')
+        share._restore_draw_text_from_page = Mock(return_value=False)
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/1279047028919238709'
+        )
+
+        self.assertFalse(result['confirmed'])
+        self.assertFalse(result['retryable'])
+        self.assertEqual(result['reason'], 'image_only_draw')
+        browser.execute_async_script.assert_not_called()
 
     def test_collection_post_is_excluded_without_official_notice_call(self):
         item = {'modules': {'module_dynamic': {

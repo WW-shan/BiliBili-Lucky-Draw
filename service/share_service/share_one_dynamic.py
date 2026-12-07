@@ -1472,7 +1472,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 '袖珍书', '新书', '单行本', '绘本', '丛书', '漫画书',
                 'pocket', '支架', '电源', '充电', '显示器', '屏幕', '音箱', '音响',
                 '万年历', '面霜', '乳霜', 'C霜', '个性装扮', '装扮', '斗篷',
-                '好礼', '大奖', '枕', '乌龙', '掌机',
+                '好礼', '大奖', '枕', '乌龙', '掌机', '暖手宝', '机械臂',
             )
         ) or bool(re.search(r'(?:送|赠|揪|抽|赢取|获得)[^\n]{0,40}[\*＊xX×]\s*\d+', normalized))
         # A product name in brackets after an explicit draw/gift verb is
@@ -1514,9 +1514,20 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             r'(?:给[^\n。！!；;]{0,20})?特别关注', '', normalized
         )
         # "#转发抽奖#" / "#互动抽奖#" are topic tags, not instructions to
-        # perform an action. Remove complete hashtag tokens before deriving
-        # any of the engagement flags.
+        # perform an action. However compact rules such as "#关+转+评#" are
+        # real action instructions and must be preserved before stripping
+        # hashtags.
+        compact_action_tags = []
+        for tag in re.findall(r'#([^#\n]{1,40})#', action_scope):
+            compact_tag = re.sub(r'\s+', '', tag)
+            if (
+                re.search(r'(?:关|转|评|赞|藏)[+＋&、,和与及]', compact_tag)
+                or compact_tag in ('关转评', '转赞评', '关转赞评', '关赞转评')
+            ):
+                compact_action_tags.append(compact_tag)
         action_scope = re.sub(r'#[^#\n]{1,40}#', '', action_scope)
+        if compact_action_tags:
+            action_scope += ' ' + ' '.join(compact_action_tags)
         # Homophone shorthand used to avoid engagement-word filtering:
         # 卷+瓶 (juǎn+píng) means 转+评 (forward+comment).
         action_scope = re.sub(
@@ -1562,7 +1573,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         # generic discussion such as "聊聊本期播客" out of this rule.
         direct_comment_prompt = bool(
             re.search(
-                r'(?:说说|回答|分享|聊聊)[^。！!？?]{1,60}(?:点|哪个|什么|看法|感受|答案)',
+                r'(?:说说|回答|分享|聊聊|说出)[^。！!？?]{1,60}(?:点|哪个|什么|看法|感受|答案|名字|型号|是哪)',
                 action_scope,
             )
             or re.search(

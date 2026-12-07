@@ -1857,6 +1857,67 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertIn('follow', result['required_actions'])
         self.assertIn('comment', result['required_actions'])
 
+    def test_brand_prefixed_warm_hand_prize_is_recognized(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '关注+转发+评论+点赞，抽一位送中国平安暖手宝，快来参加吧。'
+            )},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            result['required_actions'],
+            ['follow', 'comment', 'like', 'forward'],
+        )
+
+    def test_brand_prefixed_mechanical_arm_prize_is_recognized(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '关注+评论+点赞+转发，抽4位送AutoFull傲风机械臂，快来参与吧'
+            )},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            result['required_actions'],
+            ['follow', 'comment', 'like', 'forward'],
+        )
+
+    def test_compact_action_hashtag_is_not_discarded(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '本周显示器推荐：科睿Q50X4\n'
+                '#关+转+评#\n'
+                '-从评论"科睿Q50X4"中随机抽取一位董事送【科睿帆布袋周边*1】\n'
+                '-12月8日开奖抽'
+            )},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(
+            result['required_actions'],
+            ['follow', 'comment', 'forward'],
+        )
+
+    def test_spoken_product_name_prompt_is_comment_action(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                'HKC猎鹰27Q275新品来了。说出这款显示器的名字，'
+                '12.10抽一位小伙伴送【HKC周边礼包】'
+            )},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertEqual(result['required_actions'], ['comment'])
+
     def test_emoji_engagement_sequence_requires_favorite(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (

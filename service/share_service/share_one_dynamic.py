@@ -1480,7 +1480,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 '袖珍书', '新书', '单行本', '绘本', '丛书', '漫画书',
                 'pocket', '支架', '电源', '充电', '显示器', '屏幕', '音箱', '音响',
                 '万年历', '面霜', '乳霜', 'C霜', '个性装扮', '装扮', '斗篷',
-                '好礼', '大奖', '枕', '乌龙', '掌机', '暖手宝', '机械臂',
+                '好礼', '大奖', '枕', '乌龙', '掌机', '暖手宝', '机械臂', '地毯',
             )
         ) or bool(re.search(r'(?:送|赠|揪|抽|赢取|获得)[^\n]{0,40}[\*＊xX×]\s*\d+', normalized))
         # A product name in brackets after an explicit draw/gift verb is

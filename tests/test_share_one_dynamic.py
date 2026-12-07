@@ -1887,6 +1887,37 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertIn('follow', result['required_actions'])
         self.assertIn('comment', result['required_actions'])
 
+    def test_multiline_draw_card_with_carpet_prize_is_recognized(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '自适应追背小弹腰 / Nappa真皮腰托 / 空调座舱 / 石墨烯速热 / 坐垫延长模块/恒温舒适坐感……你想要的，这次都安排上了\n'
+                '🆒硬核竞技玩家首选曜黑款、猎鹰款\n'
+                '🌟颜值党闭眼冲星紫款\n'
+                '❤️要体感持久舒适就选织物款\n\n'
+                '👍🏻➕评，评论区抽一位粉丝送出傲风限定地毯\n'
+                '#傲风M6新品# #想赢坐傲风# #傲风电竞椅#'
+            )},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertIn('comment', result['required_actions'])
+        self.assertIn('like', result['required_actions'])
+
+    def test_carpet_prize_with_emoji_like_and_comment_is_recognized(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '👍🏻➕评，评论区抽一位粉丝送出傲风限定地毯'
+            )},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertIn('comment', result['required_actions'])
+        self.assertIn('like', result['required_actions'])
+
     def test_brand_prefixed_warm_hand_prize_is_recognized(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (

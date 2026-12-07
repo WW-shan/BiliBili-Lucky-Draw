@@ -5,11 +5,16 @@
 # and only a container restart clears the slot.
 set -u
 
-ROOT="/root/BiliBili-Lucky-Draw"
-SEL_URL="http://127.0.0.1:5555"
-LOCK="/tmp/bili-selenium-watchdog.lock"
-LOG="/var/log/bili-selenium-watchdog.log"
-RESTART_STAMP="/tmp/bili-selenium-watchdog.last_restart"
+ROOT="${BILI_WATCHDOG_ROOT:-/root/BiliBili-Lucky-Draw}"
+SEL_URL="${BILI_WATCHDOG_SELENIUM_URL:-http://127.0.0.1:5555}"
+LOCK="${BILI_WATCHDOG_LOCK:-/tmp/bili-selenium-watchdog.lock}"
+LOG="${BILI_WATCHDOG_LOG:-/var/log/bili-selenium-watchdog.log}"
+RESTART_STAMP="${BILI_WATCHDOG_RESTART_STAMP:-/tmp/bili-selenium-watchdog.last_restart}"
+# WebDriver commands are serialized. A legitimate page/script command may
+# remain busy for up to the worker's 90-second script timeout, so a short
+# probe timeout creates false positives and kills healthy actions. Allow the
+# in-flight command to finish before treating the session as unresponsive.
+PROBE_TIMEOUT_SECONDS="${BILI_WATCHDOG_PROBE_TIMEOUT_SECONDS:-120}"
 
 exec 9>"$LOCK"
 if ! flock -n 9; then
@@ -80,14 +85,14 @@ if [ -z "$session_id" ]; then
   exit 0
 fi
 
-# Probe the WebDriver session twice. A healthy browser can be busy briefly;
-# two consecutive failed probes indicate a dead executor/session.
-for attempt in 1 2; do
-  probe=$(curl -sS --max-time 15 -w '\n%{http_code}' \
-    "$SEL_URL/session/$session_id/url" 2>/dev/null || true)
-  code=$(printf '%s\n' "$probe" | tail -1)
-  body=$(printf '%s\n' "$probe" | sed '$d')
-  if [ "$code" = "200" ] && printf '%s' "$body" | python3 -c '
+# Give the in-flight WebDriver command the full script-timeout window to
+# finish. Probing with a shorter timeout aborts the upstream HTTP request and
+# can turn a healthy long-running share/comment command into a dead session.
+probe=$(curl -sS --max-time "$PROBE_TIMEOUT_SECONDS" -w '\n%{http_code}' \
+  "$SEL_URL/session/$session_id/url" 2>/dev/null || true)
+code=$(printf '%s\n' "$probe" | tail -1)
+body=$(printf '%s\n' "$probe" | sed '$d')
+if [ "$code" = "200" ] && printf '%s' "$body" | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -96,12 +101,8 @@ try:
 except Exception:
     raise SystemExit(1)
 '; then
-    exit 0
-  fi
-  if [ "$attempt" = "1" ]; then
-    sleep 10
-  fi
-done
+  exit 0
+fi
 
 # A normal worker can quit between the initial status read and our probes.
 # Re-read the slot before restarting: if the session disappeared or changed,
@@ -114,4 +115,4 @@ current_session_id=$(get_session_id "$latest_status")
 if [ -z "$current_session_id" ] || [ "$current_session_id" != "$session_id" ]; then
   exit 0
 fi
-restart_grid "session $session_id failed two liveness probes (last http=$code)"
+restart_grid "session $session_id failed a full-timeout liveness probe (last http=$code)"

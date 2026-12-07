@@ -772,6 +772,22 @@ class DynamicShareBase(object):
         while attempt < max_attempts:
             attempt += 1
             bro.get(url)
+            # page_load_strategy=none returns before the H5 document commits.
+            # Without this wait, the selector can match the previous page's
+            # stale button and the click is lost.
+            if type(bro).__module__.startswith('selenium'):
+                try:
+                    WebDriverWait(bro, 15).until(
+                        lambda driver: 'lottery/result' in str(driver.current_url)
+                    )
+                    WebDriverWait(bro, 15).until(
+                        lambda driver: driver.execute_script(
+                            'return document.readyState'
+                        ) in ('interactive', 'complete')
+                    )
+                    time.sleep(0.8)
+                except Exception:
+                    pass
             try:
                 self.wait_css(
                     bro,
@@ -853,23 +869,33 @@ class DynamicShareBase(object):
                 )
                 if buttons:
                     self.click_by_js(bro, buttons[0])
-                    time.sleep(2)
-                    body, button_text, button_class = read_state()
-                    if (
-                        any(word in body for word in success_words)
-                        or any(word in button_text for word in success_words)
-                    ):
-                        return {
-                            'completed': True,
-                            'expired': False,
-                            'message': '',
-                        }
-                    if has_ended_state(body):
-                        return {
-                            'completed': False,
-                            'expired': True,
-                            'message': '官方抽奖已结束',
-                        }
+                    # The H5 button can take several seconds to flip to
+                    # “已成功参与”; one 2-second read was too early.
+                    state_deadline = time.monotonic() + (
+                        8 if type(bro).__module__.startswith('selenium') else 0
+                    )
+                    while True:
+                        body, button_text, button_class = read_state()
+                        if (
+                            any(word in body for word in success_words)
+                            or any(word in button_text for word in success_words)
+                        ):
+                            return {
+                                'completed': True,
+                                'expired': False,
+                                'message': '',
+                            }
+                        if has_ended_state(body):
+                            return {
+                                'completed': False,
+                                'expired': True,
+                                'message': '官方抽奖已结束',
+                            }
+                        if has_network_error_state(body):
+                            break
+                        if time.monotonic() >= state_deadline:
+                            break
+                        time.sleep(0.4)
                     if attempt < max_attempts:
                         time.sleep(0.5)
                         continue

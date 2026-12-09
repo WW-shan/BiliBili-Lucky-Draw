@@ -3604,25 +3604,33 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(result['message'], '一键预约抽奖')
         self.assertEqual(states['clicks'], 5)
 
-    def test_official_participation_reports_incomplete_h5_conditions(self):
+    def test_official_participation_clicks_repost_join_button(self):
         browser = Mock()
-        browser.find_element.return_value = Mock(
-            text='互动条件：关注我、转发本动态\n关注UP主并转发抽奖动态'
-        )
+        body = Mock(text='互动条件：关注我、转发本动态\n转发抽奖动态')
+        browser.find_element.return_value = body
         join_button = Mock()
-        join_button.text = '关注UP主并转发抽奖动态'
+        join_button.text = '转发抽奖动态'
         join_button.get_attribute.return_value = 'join-button'
         browser.find_elements.return_value = [join_button]
         share = DynamicShareBase()
         share.wait_css = Mock(return_value=Mock())
+        clicks = {'count': 0}
 
-        result = share.verify_official_participation(
-            browser, business_type=1, business_id='1274983830969647105'
-        )
+        def click(driver, button):
+            clicks['count'] += 1
+            body.text = '已成功参与'
+            join_button.text = '已成功参与'
 
-        self.assertFalse(result['completed'])
+        share.click_by_js = Mock(side_effect=click)
+
+        with patch('service.share_service.share_one_dynamic.time.sleep'):
+            result = share.verify_official_participation(
+                browser, business_type=1, business_id='1274983830969647105'
+            )
+
+        self.assertTrue(result['completed'])
         self.assertFalse(result['expired'])
-        self.assertIn('关注UP主并转发抽奖动态', result['message'])
+        self.assertEqual(clicks['count'], 1)
 
     def test_official_share_flow_does_not_succeed_when_h5_is_incomplete(self):
         share = DynamicShareBase()

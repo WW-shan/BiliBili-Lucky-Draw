@@ -691,6 +691,12 @@ class DynamicShareBase(object):
         pending_words = (
             '一键预约抽奖', '预约抽奖', '立即预约',
             '参与抽奖', '立即参与', '确认参与', '参与活动',
+            # The official H5 renders this button when the account still
+            # needs to submit the lottery-specific repost.  The button's
+            # Vue handler calls submitNewDynamic with web_repost_src, which
+            # is what the lottery backend records; a normal dynamic share
+            # does not satisfy it.
+            '转发抽奖动态',
         )
 
         def read_state():

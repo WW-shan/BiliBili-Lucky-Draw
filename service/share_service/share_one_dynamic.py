@@ -656,6 +656,16 @@ class DynamicShareBase(object):
             phrase = re.sub(r'\s+', ' ', match.group(1)).strip()
             if phrase:
                 return phrase
+        # "带话题 #西伯利亚T10#，为 LEV 加油" requires the comment to
+        # carry the topic token.  Returning the token as the comment phrase
+        # is safer than posting a generic comment that cannot satisfy the
+        # creator's instruction.
+        topic_match = re.search(
+            r'带话题\s*[「“\"『\']?(#[^#\s]{1,30}#)',
+            combined,
+        )
+        if topic_match:
+            return topic_match.group(1)
         return ''
 
     @classmethod
@@ -1472,7 +1482,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
         has_comment = direct_comment_prompt or compact_actions or any(
             word in action_scope for word in (
                 '评论', '留言', 'plq', '评论区留', '评论区抽', '评论抽',
-                '关转评', '转+评', '转评',
+                '关转评', '转+评', '转评', '带话题',
             )
         )
         if not has_comment and '评论区' in action_scope:
@@ -1778,7 +1788,7 @@ fetch(target, {credentials: 'include', signal: controller.signal})
                 '关注', '转发', '评论', '留言', '点赞', '预约', '投币', '五连', '5️⃣连',
                 '三连', '3️⃣连', '4连', '四连', '卷管赞平', 'plq', '关转', '关+转', '关&转', '转评',
                 '转赞评', '关评', '顶评', '本条动态', '本动态',
-                '关', '转',
+                '关', '转', '带话题',
             )
         )
         result['has_prize'] = bool(has_prize)

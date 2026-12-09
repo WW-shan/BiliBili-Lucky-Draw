@@ -2244,6 +2244,25 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertFalse(result['confirmed'])
         self.assertEqual(result['reason'], 'missing_action')
 
+    def test_topic_prompt_becomes_comment_action_with_topic_phrase(self):
+        text = (
+            '强强联合，默契拉满 攻防衔接干脆利落，团战稳住节奏 LEV/AG 4:1 '
+            '力克 JDG/GEN 厦门源能国际邀请赛再下一城！ 带话题 #西伯利亚T10#，'
+            '为 LEV 加油，揪一位宝送西伯利亚 T10 耳机 x1（颜色版本随机）！'
+        )
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': text},
+        ]}}}}
+
+        result = DynamicShareBase.classify_lottery_item(item)
+
+        self.assertTrue(result['confirmed'], result)
+        self.assertIn('comment', result['required_actions'])
+        self.assertEqual(
+            DynamicShareBase.required_comment_phrase(original_texts=[result.get('text')]),
+            '#西伯利亚T10#',
+        )
+
     def test_topic_tagged_prize_with_quantity_is_confirmed(self):
         item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
             {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (

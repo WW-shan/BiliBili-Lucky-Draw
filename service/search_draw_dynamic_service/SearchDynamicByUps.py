@@ -111,6 +111,10 @@ class SearchDynamicByUps(object):
     GIVEAWAY_MARKERS = ('抽奖', '福利', '奖品', '抽取', '有奖', '中奖')
     FEED_ITEM_MAX_AGE_DAYS = 7
     MIN_CURRENT_DYNAMIC_ID = 1_250_000_000_000_000_000
+    # Dynamic IDs embed a Unix timestamp in the high bits.  The low 32 bits
+    # are sequence/worker data; the high bits use Bilibili's 2017 epoch.
+    DYNAMIC_ID_TIME_EPOCH = 1_498_838_400
+    DYNAMIC_ID_TIME_SHIFT = 32
     RISK_CONTROL_CODES = frozenset((-352, -412, 412, -429, 429, -509))
     FEED_API_TEMPLATE = (
         'https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space'
@@ -480,14 +484,26 @@ class SearchDynamicByUps(object):
             links.append(normalized)
 
     @classmethod
-    def is_current_dynamic_link(cls, url):
+    def is_current_dynamic_link(cls, url, now=None):
         normalized = cls.normalize_dynamic_url(url)
         if not normalized:
             return False
         match = re.search(r'/(\d+)$', normalized)
         if not match:
             return False
-        return int(match.group(1)) >= cls.MIN_CURRENT_DYNAMIC_ID
+        dynamic_id = int(match.group(1))
+        if dynamic_id < cls.MIN_CURRENT_DYNAMIC_ID:
+            return False
+        published_ts = (
+            (dynamic_id >> cls.DYNAMIC_ID_TIME_SHIFT)
+            + cls.DYNAMIC_ID_TIME_EPOCH
+        )
+        current_ts = (
+            now if isinstance(now, (int, float))
+            else datetime.now(timezone.utc).timestamp()
+        )
+        cutoff = current_ts - cls.FEED_ITEM_MAX_AGE_DAYS * 86400
+        return cutoff <= published_ts <= current_ts + 86400
 
     @classmethod
     def detail_url_is_lottery_via_http(cls, detail_url):

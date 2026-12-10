@@ -21,6 +21,21 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         self.assertNotIn('糯米是个背包', SearchDynamicByUps.DYNAMIC_SOURCES)
         self.assertNotIn('糯米是个背包', SearchDynamicByUps.SOURCE_SPECS)
 
+    def test_dynamic_id_age_filter_rejects_old_collection_links(self):
+        now = 1796892840  # 2026-12-10 UTC
+        self.assertFalse(
+            SearchDynamicByUps.is_current_dynamic_link(
+                'https://www.bilibili.com/opus/1262617370277445640',
+                now=now,
+            )
+        )
+        self.assertTrue(
+            SearchDynamicByUps.is_current_dynamic_link(
+                'https://www.bilibili.com/opus/1280134072276877328',
+                now=now,
+            )
+        )
+
     def test_curated_sources_are_registered_with_their_source_modes(self):
         self.assertEqual(
             SearchDynamicByUps.SOURCE_SPECS['哔哩抽奖小助理']['mode'],
@@ -117,7 +132,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
             },
         ])
         scanner.extract_links_from_detail_page = Mock(return_value=[
-            'https://www.bilibili.com/opus/1271215276335038485'
+            'https://www.bilibili.com/opus/1280134072276877328'
         ])
         scanner.dynLinks_to_db = Mock()
         spec = SearchDynamicByUps.SOURCE_SPECS['J君名']
@@ -134,7 +149,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         )
         self.assertEqual(scanner.scan_cache_dao.save_success.call_count, 3)
         scanner.dynLinks_to_db.assert_called_once_with(
-            ['https://www.bilibili.com/opus/1271215276335038485'],
+            ['https://www.bilibili.com/opus/1280134072276877328'],
             'https://space.bilibili.com/126038161/dynamic',
             'J君名',
         )
@@ -162,7 +177,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
                                     'show_text': '备用动态',
                                     'link': (
                                         'https://t.bilibili.com/'
-                                        '1271215276335038485?from=share'
+                                        '1280134072276877328?from=share'
                                     ),
                                 }},
                             ]}},
@@ -180,7 +195,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
 
         self.assertEqual(links, [
             'https://www.bilibili.com/opus/1253856929797636100',
-            'https://www.bilibili.com/opus/1271215276335038485',
+            'https://www.bilibili.com/opus/1280134072276877328',
         ])
 
     def test_latest_article_source_scans_recent_articles_only(self):
@@ -201,7 +216,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
             ]},
         })
         scanner.extract_links_from_detail_page = Mock(return_value=[
-            'https://www.bilibili.com/opus/1271215276335038485'
+            'https://www.bilibili.com/opus/1280134072276877328'
         ])
         scanner.dynLinks_to_db = Mock()
 
@@ -215,7 +230,7 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         )
         scanner.scan_cache_dao.save_success.assert_called_once()
         scanner.dynLinks_to_db.assert_called_once_with(
-            ['https://www.bilibili.com/opus/1271215276335038485'],
+            ['https://www.bilibili.com/opus/1280134072276877328'],
             'https://space.bilibili.com/3546836235193146/dynamic',
             '番茄薯条喵',
         )
@@ -227,8 +242,8 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         scanner.fetch_json = Mock(side_effect=[
             {'code': 0, 'data': {'list': {'vlist': [{'bvid': 'BV1demo'}]}}},
             {'code': 0, 'data': {'desc': (
-                '本期活动：https://t.bilibili.com/1271215276335038485 '
-                '备用：https://www.bilibili.com/opus/1271215276335038486'
+                '本期活动：https://t.bilibili.com/1280134072276877328 '
+                '备用：https://www.bilibili.com/opus/1280134072276877330'
             )}},
         ])
         scanner.dynLinks_to_db = Mock()
@@ -239,8 +254,8 @@ class SearchDynamicRegressionTests(unittest.TestCase):
 
         scanner.dynLinks_to_db.assert_called_once_with(
             [
-                'https://www.bilibili.com/opus/1271215276335038485',
-                'https://www.bilibili.com/opus/1271215276335038486',
+                'https://www.bilibili.com/opus/1280134072276877328',
+                'https://www.bilibili.com/opus/1280134072276877330',
             ],
             'https://space.bilibili.com/885439/video',
             '哔哩抽奖小助理',
@@ -905,11 +920,11 @@ class SearchDynamicRegressionTests(unittest.TestCase):
 
         scanner.dynLinks_to_db(
             [
-                'https://www.bilibili.com/opus/1271215276335038401',
-                'https://www.bilibili.com/opus/1271215276335038402',
-                'https://www.bilibili.com/opus/1271215276335038403',
-                'https://www.bilibili.com/opus/1271215276335038404',
-                'https://www.bilibili.com/opus/1271215276335038405',
+                'https://www.bilibili.com/opus/1280134072276877401',
+                'https://www.bilibili.com/opus/1280134072276877402',
+                'https://www.bilibili.com/opus/1280134072276877403',
+                'https://www.bilibili.com/opus/1280134072276877404',
+                'https://www.bilibili.com/opus/1280134072276877405',
             ],
             'https://space.bilibili.com/126038161/dynamic',
             'J君名',
@@ -928,14 +943,14 @@ class SearchDynamicRegressionTests(unittest.TestCase):
         scanner.dynLinks_to_db(
             [
                 'https://t.bilibili.com/599221420391003596',
-                'https://www.bilibili.com/opus/1271215276335038485',
+                'https://www.bilibili.com/opus/1280134072276877328',
             ],
             'https://space.bilibili.com/126038161/dynamic',
             'J君名',
         )
 
         scanner.draw_dynamic_dao.insert.assert_called_once_with(
-            'https://www.bilibili.com/opus/1271215276335038485',
+            'https://www.bilibili.com/opus/1280134072276877328',
             'https://space.bilibili.com/126038161/dynamic',
             'J君名',
         )

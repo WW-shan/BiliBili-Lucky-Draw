@@ -2697,6 +2697,23 @@ fetch(target, {credentials: 'include', signal: controller.signal})
             # official endpoint is temporarily unavailable. Do not downgrade
             # a valid follow/repost/comment rule to a retry-only tombstone.
             return self._plain_text_notice_result(bro, item, classification)
+        if (
+            classification_kind == 'suspected_giveaway'
+            and classification.get('reason') == 'missing_action'
+            and not has_official_component
+            and not official_hint
+            and last_reason == 'api_code:-9999'
+        ):
+            # There is no official lottery and no executable social action
+            # in the text.  Retrying this forever only creates a permanent
+            # -9999 tombstone; it is not a participable dynamic.
+            return {
+                'confirmed': False,
+                'retryable': False,
+                'reason': 'no_executable_action',
+                'lottery_rule': classification,
+                'api_message': last_api_message,
+            }
         result = {
             'confirmed': False,
             'retryable': True,

@@ -2496,6 +2496,32 @@ class ShareOneDynamicTests(unittest.TestCase):
         self.assertEqual(result['reason'], 'collection_or_ad')
         browser.execute_async_script.assert_not_called()
 
+    def test_missing_action_non_official_post_is_not_retried_forever(self):
+        item = {'modules': {'module_dynamic': {'desc': {'rich_text_nodes': [
+            {'type': 'RICH_TEXT_NODE_TYPE_TEXT', 'text': (
+                '税务师出分啦！报分接好运啦！抽专属好运签｜现金券随机掉落，'
+                '报分单科第1名｜赢5年黄金会员卡'
+            )},
+        ]}}}}
+        browser = Mock()
+        browser.execute_async_script.return_value = {
+            'code': -9999,
+            'message': '服务系统错误',
+            'lottery_id': '',
+            'status': None,
+        }
+        share = DynamicShareBase()
+        share._fetch_dynamic_detail_item = Mock(return_value=item)
+        share._page_text_with_comments = Mock(return_value='')
+
+        result = share.fetch_official_lottery_notice(
+            browser, 'https://www.bilibili.com/opus/1280134072276877328'
+        )
+
+        self.assertFalse(result['confirmed'])
+        self.assertFalse(result['retryable'])
+        self.assertEqual(result['reason'], 'no_executable_action')
+
     def test_incomplete_text_giveaway_checks_official_notice_before_review(self):
         browser = Mock()
         browser.execute_async_script.return_value = {
